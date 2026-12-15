@@ -13,7 +13,8 @@ needs a single `index.js.md5` address and sees XPTV sites plus ONE一个
 - `merged-entry.js` — runtime template: starts both sub-bundles with a
   fake `catServerFactory` (captures each fastify handler, binds no port),
   then serves one real server that dispatches `/config` (merged JSON),
-  `/spider/one/*`, `/spider/demo/*`, `/spider/demo_web/*`, `/web` to the
+  `/spider/one/*`, `/spider/demo/*`, `/spider/demo_web/*`,
+  `/spider/cookiebutler/*`, `/web` to the
   catpaw bundle and everything else to the XPTV bundle. Each sub-bundle
   gets its own `NODE_PATH` subdirectory (`xptv/`, `catpaw/`) so their
   db files do not overwrite each other.

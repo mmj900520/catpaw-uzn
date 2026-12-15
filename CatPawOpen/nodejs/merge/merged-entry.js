@@ -11,7 +11,8 @@
  * - The merged package then creates ONE real server through the host's
  *   original catServerFactory and dispatches:
  *     /config                 -> merged JSON from both sub-bundles
- *     /spider/one/*, /spider/demo/*, /spider/demo_web/*, /web -> catpaw
+ *     /spider/one/*, /spider/demo/*, /spider/demo_web/*,
+ *     /spider/cookiebutler/*, /web -> catpaw
  *     everything else         -> XPTV
  * - Each sub-bundle gets its own NODE_PATH subdirectory so their db.json
  *   files do not overwrite each other.
@@ -216,7 +217,8 @@ function dispatch(req, res) {
             pathname === '/web' ||
             pathname.startsWith('/spider/one/') || pathname === '/spider/one' ||
             pathname.startsWith('/spider/demo/') || pathname === '/spider/demo' ||
-            pathname.startsWith('/spider/demo_web/') || pathname === '/spider/demo_web'
+            pathname.startsWith('/spider/demo_web/') || pathname === '/spider/demo_web' ||
+            pathname.startsWith('/spider/cookiebutler/') || pathname === '/spider/cookiebutler'
         ) {
             subs.catpaw.handle(req, res);
             return;
