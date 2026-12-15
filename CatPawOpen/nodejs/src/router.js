@@ -1,7 +1,8 @@
 import demo from './spider/video/demo.js';
 import demoWeb from './spider/video/demo_web.js';
+import one from './spider/video/one.js';
 
-const spiders = [demo, demoWeb];
+const spiders = [demo, demoWeb, one];
 const spiderPrefix = '/spider';
 
 /**
