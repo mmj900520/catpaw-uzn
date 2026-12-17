@@ -1,7 +1,8 @@
 'use strict';
 /*
- * Merged CatPaw package: XPTV bundle + catpaw-uzn bundle (with ONE spider)
- * in a single index.js, so the client only needs one index.js.md5 address.
+ * Merged CatPaw package: douer bundle (main, its site order/layout first)
+ * + XPTV bundle + catpaw-uzn bundle (ONE / Cookie Butler) in a single
+ * index.js, so the client only needs one index.js.md5 address.
  *
  * How it works:
  * - Each sub-bundle is embedded in its own module scope below.
@@ -10,14 +11,18 @@
  *   fake http.Server (no real port is bound).
  * - The merged package then creates ONE real server through the host's
  *   original catServerFactory and dispatches:
- *     /config                 -> merged JSON from both sub-bundles
- *     /spider/one/*, /spider/demo/*, /spider/demo_web/*,
- *     /spider/cookiebutler/*, /web -> catpaw
+ *     /config                 -> merged JSON (douer sites first, then
+ *                                XPTV, then catpaw demo/ONE/Cookie Butler)
+ *     /spider/<seg>/*         -> sub-bundle owning <seg> in its /config
+ *     /website, /website/*    -> douer config page (except exact
+ *                                /website/ -> XPTV config data, matching
+ *                                the URLs the two config spiders generate)
+ *     /web, /check            -> catpaw
  *     everything else         -> XPTV
  * - Each sub-bundle gets its own NODE_PATH subdirectory so their db.json
  *   files do not overwrite each other.
  *
- * This file is a template: build.js replaces the two bundle placeholders.
+ * This file is a template: build.cjs replaces the three bundle placeholders.
  */
 const http = require('http');
 const net = require('net');
@@ -31,6 +36,10 @@ function loadBundle(factory) {
     factory(m, m.exports, require, __filename, __dirname);
     return m.exports;
 }
+
+const douerBundle = loadBundle(function (module, exports, require, __filename, __dirname) {
+/*__DOUER_BUNDLE__*/
+});
 
 const catpawBundle = loadBundle(function (module, exports, require, __filename, __dirname) {
 /*__CATPAW_BUNDLE__*/
@@ -79,9 +88,12 @@ class FakeServer extends EventEmitter {
 }
 
 const subs = {
+    douer: { bundle: douerBundle, handle: null, server: null },
     catpaw: { bundle: catpawBundle, handle: null, server: null },
     xptv: { bundle: xptvBundle, handle: null, server: null },
 };
+// spider path segment -> owning sub-bundle, learned from each /config
+const segmentOwner = {};
 let outerServer = null;
 let started = false;
 
@@ -167,35 +179,39 @@ function capture(handle, urlPath, timeoutMs) {
     });
 }
 
-function mergeConfigJson(xptvCfg, catpawCfg) {
-    const out = Object.assign({}, xptvCfg);
+function mergeConfigJson(douerCfg, xptvCfg, catpawCfg) {
+    // douer is the main package: its top-level layout (video extras, color)
+    // and site order come first; XPTV then catpaw sites are appended.
+    const out = Object.assign({}, douerCfg);
     for (const section of ['video', 'read', 'comic', 'music', 'pan']) {
+        const dSites = (douerCfg[section] && douerCfg[section].sites) || [];
         const xSites = (xptvCfg[section] && xptvCfg[section].sites) || [];
         const cSites = (catpawCfg[section] && catpawCfg[section].sites) || [];
-        const usedKeys = new Set(xSites.map((s) => s && s.key));
-        const extra = [];
-        for (const site of cSites) {
+        const usedKeys = new Set();
+        const sites = [];
+        for (const site of dSites.concat(xSites, cSites)) {
             if (!site) continue;
             const copy = Object.assign({}, site);
-            if (usedKeys.has(copy.key)) copy.key = copy.key + '_catpaw';
+            if (usedKeys.has(copy.key)) copy.key = copy.key + '_extra';
             usedKeys.add(copy.key);
-            extra.push(copy);
+            sites.push(copy);
         }
-        out[section] = Object.assign({}, xptvCfg[section] || {}, { sites: xSites.concat(extra) });
+        out[section] = Object.assign({}, douerCfg[section] || {}, { sites });
     }
     if (!out.color || (Array.isArray(out.color) && out.color.length === 0)) {
-        out.color = catpawCfg.color || [];
+        out.color = xptvCfg.color || catpawCfg.color || [];
     }
     return out;
 }
 
 async function handleConfig(req, res) {
     try {
-        const [x, c] = await Promise.all([
+        const [d, x, c] = await Promise.all([
+            capture(subs.douer.handle, '/config'),
             capture(subs.xptv.handle, '/config'),
             capture(subs.catpaw.handle, '/config'),
         ]);
-        const merged = mergeConfigJson(JSON.parse(x.body), JSON.parse(c.body));
+        const merged = mergeConfigJson(JSON.parse(d.body), JSON.parse(x.body), JSON.parse(c.body));
         const body = JSON.stringify(merged);
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body) });
         res.end(body);
@@ -213,19 +229,28 @@ function dispatch(req, res) {
             handleConfig(req, res);
             return;
         }
-        if (
-            pathname === '/web' ||
-            pathname.startsWith('/spider/one/') || pathname === '/spider/one' ||
-            pathname.startsWith('/spider/demo/') || pathname === '/spider/demo' ||
-            pathname.startsWith('/spider/demo_web/') || pathname === '/spider/demo_web' ||
-            pathname.startsWith('/spider/cookiebutler/') || pathname === '/spider/cookiebutler'
-        ) {
+        if (pathname === '/web' || pathname === '/check') {
             subs.catpaw.handle(req, res);
             return;
         }
-        if (pathname === '/check') {
-            subs.catpaw.handle(req, res);
+        if (pathname === '/website/') {
+            // XPTV config spider generates /website/ for its config data
+            subs.xptv.handle(req, res);
             return;
+        }
+        if (pathname === '/website' || pathname.startsWith('/website/')) {
+            subs.douer.handle(req, res);
+            return;
+        }
+        const m = pathname.match(/^\/spider\/([^/]+)/);
+        if (m) {
+            let seg = m[1];
+            try { seg = decodeURIComponent(seg); } catch (e) { /* keep raw */ }
+            const owner = segmentOwner[seg];
+            if (owner && subs[owner]) {
+                subs[owner].handle(req, res);
+                return;
+            }
         }
         subs.xptv.handle(req, res);
     } catch (e) {
@@ -234,6 +259,24 @@ function dispatch(req, res) {
             if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ error: String(e && e.message || e) }));
         } catch (_) { /* socket already gone */ }
+    }
+}
+
+async function learnSegments() {
+    for (const name of ['douer', 'xptv', 'catpaw']) {
+        try {
+            const r = await capture(subs[name].handle, '/config');
+            const cfg = JSON.parse(r.body);
+            for (const section of ['video', 'read', 'comic', 'music', 'pan']) {
+                const sites = (cfg[section] && cfg[section].sites) || [];
+                for (const site of sites) {
+                    const m = site && typeof site.api === 'string' && site.api.match(/^\/spider\/([^/]+)/);
+                    if (m && !segmentOwner[m[1]]) segmentOwner[m[1]] = name;
+                }
+            }
+        } catch (e) {
+            console.error('[merged] learnSegments failed for', name, e && e.message);
+        }
     }
 }
 
@@ -249,8 +292,10 @@ async function start(config) {
     // but keep their listen options at port 0).
     delete process.env.DEV_HTTP_PORT;
     try {
+        await startSub('douer', config, baseNodePath);
         await startSub('xptv', config, baseNodePath);
         await startSub('catpaw', config, baseNodePath);
+        await learnSegments();
     } finally {
         globalThis.catServerFactory = realFactory;
         if (savedDevPort === undefined) delete process.env.DEV_HTTP_PORT;
@@ -279,7 +324,7 @@ async function stop() {
         try { outerServer.close(() => {}); } catch (e) { /* ignore */ }
         outerServer = null;
     }
-    for (const name of ['catpaw', 'xptv']) {
+    for (const name of ['douer', 'catpaw', 'xptv']) {
         try {
             const r = subs[name].bundle.stop && subs[name].bundle.stop();
             if (r && typeof r.then === 'function') await r;

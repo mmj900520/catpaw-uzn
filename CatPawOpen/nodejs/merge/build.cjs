@@ -1,6 +1,9 @@
 'use strict';
 /*
- * Build the merged CatPaw package (XPTV + catpaw-uzn/ONE) into merge/out/.
+ * Build the merged CatPaw package (douer main + XPTV + catpaw-uzn/ONE)
+ * into merge/out/. The final index.js is a gzip+base64 loader around the
+ * merged bundle so the single file stays pushable; it decompresses with
+ * zlib at load time and evaluates the bundle in module scope.
  *
  *   node merge/build.cjs            -> merge/out/{index.js,index.config.js,*.md5,dist.zip}
  *   node merge/build.cjs --install  -> also copy to repo root dist/ and dist.zip
@@ -12,11 +15,14 @@
  *   cp <repo>/dist/index.config.js merge/vendor/catpaw-config.js
  *   cp <XPTV>/dist/index.js        merge/vendor/xptv-index.js
  *   cp <XPTV>/dist/index.config.js merge/vendor/xptv-config.js
+ *   douer dist/index.js is stored gzipped+base64 as
+ *   merge/vendor/douer-index.js.gz.b64 (9 MB raw), config as douer-config.js
  */
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const crypto = require('crypto');
+const zlib = require('zlib');
 
 const mergeDir = __dirname;
 const repoRoot = path.resolve(mergeDir, '..', '..', '..');
@@ -101,18 +107,33 @@ function main() {
     const template = fs.readFileSync(path.join(mergeDir, 'merged-entry.js'), 'utf8');
     const catpawCode = fs.readFileSync(path.join(vendorDir, 'catpaw-index.js'), 'utf8');
     const xptvCode = fs.readFileSync(path.join(vendorDir, 'xptv-index.js'), 'utf8');
-    if (!template.includes('/*__CATPAW_BUNDLE__*/') || !template.includes('/*__XPTV_BUNDLE__*/')) {
-        throw new Error('merged-entry.js placeholders missing');
+    const douerCode = zlib.gunzipSync(Buffer.from(
+        fs.readFileSync(path.join(vendorDir, 'douer-index.js.gz.b64'), 'utf8').trim(), 'base64'
+    )).toString('utf8');
+    for (const ph of ['/*__DOUER_BUNDLE__*/', '/*__CATPAW_BUNDLE__*/', '/*__XPTV_BUNDLE__*/']) {
+        if (!template.includes(ph)) throw new Error('merged-entry.js placeholder missing: ' + ph);
     }
-    const indexJs = template
+    const bundleJs = template
+        .replace('/*__DOUER_BUNDLE__*/', () => douerCode)
         .replace('/*__CATPAW_BUNDLE__*/', () => catpawCode)
         .replace('/*__XPTV_BUNDLE__*/', () => xptvCode);
+    const packed = zlib.gzipSync(Buffer.from(bundleJs, 'utf8'), { level: 9 }).toString('base64');
+    const indexJs =
+        "'use strict';\n" +
+        '/* Merged CatPaw package (douer main + XPTV + catpaw-uzn/ONE).\n' +
+        '   Bundle is gzip+base64 packed; see CatPawOpen/nodejs/merge/. */\n' +
+        "const zlib = require('zlib');\n" +
+        'const code = zlib.gunzipSync(Buffer.from(' + JSON.stringify(packed) + ", 'base64')).toString('utf8');\n" +
+        "new Function('module', 'exports', 'require', '__filename', '__dirname', code)" +
+        '(module, exports, require, __filename, __dirname);\n';
 
     const catpawCfg = loadConfig(path.join(vendorDir, 'catpaw-config.js'));
     const xptvCfg = loadConfig(path.join(vendorDir, 'xptv-config.js'));
-    const mergedCfg = Object.assign({}, xptvCfg, catpawCfg, { color: xptvCfg.color || catpawCfg.color });
-    // XPTV keys win on conflict (only color overlaps today and both are equal)
-    for (const k of Object.keys(xptvCfg)) mergedCfg[k] = xptvCfg[k];
+    const douerCfg = loadConfig(path.join(vendorDir, 'douer-config.js'));
+    // One config object is passed to all three sub-bundles; each reads only
+    // its own keys. Only 'color' overlaps: douer (main package) wins.
+    const mergedCfg = Object.assign({}, xptvCfg, catpawCfg, douerCfg);
+    for (const k of Object.keys(xptvCfg)) if (k !== 'color') mergedCfg[k] = xptvCfg[k];
     const configJs =
         "'use strict';\n" +
         'Object.defineProperty(exports, "__esModule", { value: true });\n' +
@@ -130,6 +151,7 @@ function main() {
     for (const f of files) fs.writeFileSync(path.join(outDir, f.name), f.data);
     fs.writeFileSync(path.join(outDir, 'dist.zip'), zip);
 
+    console.log('bundle (unpacked)', Buffer.byteLength(bundleJs, 'utf8'));
     console.log('index.js', files[0].data.length, 'md5', files[2].data.toString());
     console.log('index.config.js', files[1].data.length, 'md5', files[3].data.toString());
     console.log('dist.zip', zip.length, 'md5', md5(zip));
