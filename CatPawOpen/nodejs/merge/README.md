@@ -19,8 +19,11 @@ douer's 通用配置 already covers QR cookie login).
   learns which sub-bundle owns each `/spider/<seg>/` prefix from their
   `/config` site lists, then serves one real server dispatching `/config`
   (merged JSON, douer first), spider prefixes by owner, `/website` and
-  `/website/*` exclusively to douer's 通用配置 page, `/web` and `/check` to
-  catpaw, everything else to XPTV. Each sub-bundle gets its own NODE_PATH
+  `/website/*` exclusively to douer's 通用配置 page, `/homepage`,
+  `/homepage/*` (CatPawPlay 首页, incl. POST `/homepage/open`) and
+  `/search-suggest` to douer (its `/config` homePageUrl /
+  searchSuggestionUrl; neither XPTV nor catpaw registers them), `/web` and
+  `/check` to catpaw, everything else to XPTV. Each sub-bundle gets its own NODE_PATH
   subdirectory (`douer/`, `xptv/`, `catpaw/`) so db files do not clash.
   Note douer also opens a danmu port (9321) in-process, as standalone.
 - `build.cjs` — embeds the vendor bundles into the template, merges the

@@ -16,6 +16,9 @@
  *     /spider/<seg>/*         -> sub-bundle owning <seg> in its /config
  *     /website, /website/*    -> douer 通用配置 page (exclusive; the
  *                                XPTV 配置页面 site was removed)
+ *     /homepage, /homepage/*  -> douer CatPawPlay 首页 (homePageUrl in
+ *                                /config; POST /homepage/open from its JS)
+ *     /search-suggest         -> douer (searchSuggestionUrl in /config)
  *     /web, /check            -> catpaw
  *     everything else         -> XPTV
  * - Each sub-bundle gets its own NODE_PATH subdirectory so their db.json
@@ -266,6 +269,14 @@ function dispatch(req, res) {
         }
         if (pathname === '/website' || pathname.startsWith('/website/')) {
             // douer 通用配置 owns /website exclusively (XPTV 配置页面 removed)
+            subs.douer.handle(req, res);
+            return;
+        }
+        if (pathname === '/homepage' || pathname.startsWith('/homepage/')
+            || pathname === '/search-suggest') {
+            // douer page routes advertised in its /config (homePageUrl,
+            // searchSuggestionUrl); /homepage JS POSTs to /homepage/open.
+            // Neither XPTV nor catpaw registers these paths.
             subs.douer.handle(req, res);
             return;
         }
