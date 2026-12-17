@@ -341,5 +341,14 @@ exports.default = {
       "海外动漫",
       "记录片"
     ]
+  },
+  "customSpiders": {
+    "enabled": true,
+    "dir": "",
+    "urls": [],
+    "strict": false,
+    "allowOverride": false,
+    "factoryTimeoutMs": 10000,
+    "urlTimeoutMs": 10000
   }
 };
