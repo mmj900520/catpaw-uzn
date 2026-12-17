@@ -74,3 +74,10 @@ danmu/homepage/search-suggest URLs are correct.
   恢复已删站源 floating button restores all. Enable toggles saved by
   douer's settings (`/website/sites/list`) are honoured for all packages.
 - douer subscription routes `/t4`, `/uz`, `/index.js.md5` dispatch to douer.
+- Captured sub-bundle responses parse the raw header block (fastify's
+  `writeHead` headers are invisible to `res.getHeaders()`; dropping
+  content-type made the client reject category JSON and render /website
+  as raw text). Chunked bodies are decoded, `accept-encoding` is not
+  forwarded, and title-cleaning/website injection only rewrite strict
+  JSON-object / text-html payloads — everything else passes through
+  byte-for-byte with its original content-type.

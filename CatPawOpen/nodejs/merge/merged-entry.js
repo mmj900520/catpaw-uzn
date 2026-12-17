@@ -178,6 +178,10 @@ function captureReq(handle, method, urlPath, headers, bodyBuf, timeoutMs) {
         // absolute URLs (danmu/homepage/search-suggest) from the Host
         // header and server.address(), both must carry the real port.
         req.headers = Object.assign({}, headers || {}, { host: '127.0.0.1:' + outerAddress().port });
+        // Never let a sub-bundle compress its response: the capture below
+        // decodes the body as text, which would corrupt gzip/br bytes.
+        delete req.headers['accept-encoding'];
+        delete req.headers['Accept-Encoding'];
         if (bodyBuf && bodyBuf.length) req.headers['content-length'] = String(bodyBuf.length);
         req.httpVersion = '1.1';
         req.httpVersionMajor = 1;
@@ -198,8 +202,51 @@ function captureReq(handle, method, urlPath, headers, bodyBuf, timeoutMs) {
             clearTimeout(timer);
             const raw = Buffer.concat(chunks);
             const sep = raw.indexOf('\r\n\r\n');
-            const body = sep >= 0 ? raw.slice(sep + 4) : raw;
-            resolve({ statusCode: res.statusCode, headers: res.getHeaders(), body: body.toString('utf8') });
+            let bodyBuf = sep >= 0 ? raw.slice(sep + 4) : raw;
+            // Parse the raw header block: fastify writes headers via
+            // writeHead(), which res.getHeaders() does NOT reflect, so
+            // content-type was silently dropped. That made the client
+            // treat category JSON as a plain string (FormatException:
+            // expected Map) and render /website HTML as raw text.
+            const headers = {};
+            if (sep > 0) {
+                for (const line of raw.slice(0, sep).toString('latin1').split('\r\n').slice(1)) {
+                    const i = line.indexOf(':');
+                    if (i <= 0) continue;
+                    const k = line.slice(0, i).trim().toLowerCase();
+                    const v = line.slice(i + 1).trim();
+                    if (k === 'set-cookie') {
+                        if (!Array.isArray(headers[k])) headers[k] = [];
+                        headers[k].push(v);
+                    } else if (headers[k] !== undefined) {
+                        headers[k] = headers[k] + ', ' + v;
+                    } else {
+                        headers[k] = v;
+                    }
+                }
+            }
+            for (const [k, v] of Object.entries(res.getHeaders())) {
+                if (headers[k] === undefined) headers[k] = v;
+            }
+            // Decode chunked framing if present; the framed bytes must
+            // never be forwarded as the body.
+            if (String(headers['transfer-encoding'] || '').toLowerCase().includes('chunked')) {
+                const parts = [];
+                let pos = 0;
+                while (pos < bodyBuf.length) {
+                    const eol = bodyBuf.indexOf('\r\n', pos);
+                    if (eol < 0) break;
+                    const size = parseInt(bodyBuf.slice(pos, eol).toString('latin1').trim(), 16);
+                    if (!Number.isFinite(size) || size <= 0) break;
+                    parts.push(bodyBuf.slice(eol + 2, eol + 2 + size));
+                    pos = eol + 2 + size + 2;
+                }
+                if (parts.length) bodyBuf = Buffer.concat(parts);
+            }
+            resolve({
+                statusCode: res.statusCode, headers,
+                body: bodyBuf.toString('utf8'), bodyBuf,
+            });
         });
         res.on('error', (e) => { clearTimeout(timer); reject(e); });
         if (bodyBuf && bodyBuf.length) req.push(bodyBuf);
@@ -636,18 +683,22 @@ setInterval(scan,2000);
 async function handleWebsite(req, res) {
     try {
         const r = await captureReq(subs.douer.handle, req.method, req.url, req.headers, null, 20000);
-        let body = r.body;
         const ct = String((r.headers && r.headers['content-type']) || '');
-        if (req.method === 'GET' && (ct.includes('text/html') || !ct) && body.includes('</body>')
-            && !body.includes('__mergedSwipeDelete')) {
-            body = body.replace('</body>', WEBSITE_INJECT + '</body>');
+        let outBuf = r.bodyBuf || Buffer.from(r.body, 'utf8');
+        // Inject only into a real HTML document; anything else (JSON API
+        // replies, assets, errors) passes through byte-for-byte.
+        if (req.method === 'GET' && ct.toLowerCase().includes('text/html')
+            && r.body.includes('</body>') && !r.body.includes('__mergedSwipeDelete')) {
+            const body = r.body.replace('</body>', WEBSITE_INJECT + '</body>');
+            outBuf = Buffer.from(body, 'utf8');
         }
         const headers = Object.assign({}, r.headers);
         delete headers['content-length'];
         delete headers['transfer-encoding'];
-        headers['content-length'] = Buffer.byteLength(body);
+        delete headers['content-encoding'];
+        headers['content-length'] = outBuf.length;
         res.writeHead(r.statusCode, headers);
-        res.end(body);
+        res.end(outBuf);
     } catch (e) {
         console.error('[merged] /website proxy failed:', e && e.message);
         if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' });
@@ -660,20 +711,29 @@ async function handleSpiderClean(req, res, owner) {
     try {
         const bodyBuf = await readBody(req);
         const r = await captureReq(subs[owner].handle, req.method, req.url, req.headers, bodyBuf, 60000);
-        let body = r.body;
-        if (r.statusCode >= 200 && r.statusCode < 300) {
-            try {
-                const obj = JSON.parse(body);
-                await cleanSpiderPayload(obj);
-                body = JSON.stringify(obj);
-            } catch (e) { /* non-JSON: pass through */ }
-        }
         const headers = Object.assign({}, r.headers);
         delete headers['content-length'];
         delete headers['transfer-encoding'];
-        headers['content-length'] = Buffer.byteLength(body);
+        delete headers['content-encoding'];
+        let outBuf = r.bodyBuf || Buffer.from(r.body, 'utf8');
+        const ct = String(headers['content-type'] || '').toLowerCase();
+        // Strict gate: only rewrite a 2xx JSON object payload with a
+        // list array. Anything else passes through byte-for-byte with
+        // its original content-type, so cleaning can never corrupt a
+        // response the client would otherwise parse.
+        if (r.statusCode >= 200 && r.statusCode < 300 && ct.includes('json')) {
+            try {
+                const obj = JSON.parse(r.body);
+                if (obj && typeof obj === 'object' && !Array.isArray(obj) && Array.isArray(obj.list)) {
+                    await cleanSpiderPayload(obj);
+                    outBuf = Buffer.from(JSON.stringify(obj), 'utf8');
+                    headers['content-type'] = 'application/json; charset=utf-8';
+                }
+            } catch (e) { /* invalid JSON: pass through untouched */ }
+        }
+        headers['content-length'] = outBuf.length;
         res.writeHead(r.statusCode, headers);
-        res.end(body);
+        res.end(outBuf);
     } catch (e) {
         console.error('[merged] spider clean proxy failed:', e && e.message);
         if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' });
