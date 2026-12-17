@@ -84,8 +84,8 @@ Upstream douer now ships only the 配置 site by default; its ~60 sites are
 opt-in installs from the source repository (local JS files under
 `<data>/douer/custom-spiders/`, loaded at startup), and the Apple Music
 webpage / default Alist library defaults were dropped. The merge layer
-pre-installs everything once on first start (seed archive extracted before
-the douer sub-bundle starts; Apple Music + Alist defaults filled via
+pre-installs everything once on first start (seed archive fetched from
+this repo's vendor copy and extracted before the douer sub-bundle starts; Apple Music + Alist defaults filled via
 douer's own settings APIs only when empty), guarded by the marker file
 `<data>/douer/.merged-douer-seeded-v1` so later user uninstalls/deletions
 in 通用配置 are respected. Site names/order are restored to the old
