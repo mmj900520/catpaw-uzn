@@ -331,7 +331,8 @@ function hostBase(req) {
 // ---------- AI助手 title cleaning (ReelFlow-style) ----------
 // Settings + cache live in the runtime data dir only; no key is built in.
 // Cleaning intercepts spider category/search/detail JSON responses in the
-// merge layer. /website and /homepage are never touched or injected.
+// merge layer. /website is never touched or injected; /homepage only
+// gains the 🧹 AI助手 button (see handleHomepage).
 const https = require('https');
 const crypto = require('crypto');
 
@@ -678,6 +679,45 @@ async function handleSpiderClean(req, res, owner, action) {
     res.end(outBuf);
 }
 
+// CatPawPlay 首页 (/homepage): douer's page has three buttons that POST
+// /homepage/open. Add a fourth 🧹 AI助手 button after Apple Music that
+// navigates the same webview to the merge layer's /merged/ai-settings
+// (same origin 127.0.0.1:<real port>, relative path). Extremely
+// conservative: only GET /homepage with a 200 text/html response and the
+// exact Apple Music anchor present is modified; anything else (including
+// POST /homepage/open and all of /website) is forwarded untouched.
+const HOMEPAGE_AI_BUTTON = '<button class="btn" style="background:#16a34a" '
+    + 'onclick="location.href=\'/merged/ai-settings\'">🧹 AI助手</button>';
+async function handleHomepage(req, res) {
+    let captured;
+    try {
+        captured = await captureReq(subs.douer.handle, 'GET', req.url, req.headers, null, 20000);
+    } catch (e) {
+        subs.douer.handle(req, res);
+        return;
+    }
+    const headers = Object.assign({}, captured.headers);
+    delete headers['content-length'];
+    delete headers['transfer-encoding'];
+    delete headers['connection'];
+    let outBuf = captured.bodyBuf;
+    const ctype = String(headers['content-type'] || '').toLowerCase();
+    if (captured.statusCode === 200 && ctype.includes('text/html')
+        && !captured.body.includes('/merged/ai-settings')) {
+        const anchor = '>Apple Music</button>';
+        const i = captured.body.indexOf(anchor);
+        if (i >= 0) {
+            const at = i + anchor.length;
+            const html = captured.body.slice(0, at) + '\n  ' + HOMEPAGE_AI_BUTTON
+                + captured.body.slice(at);
+            outBuf = Buffer.from(html, 'utf8');
+        }
+    }
+    headers['content-length'] = String(outBuf.length);
+    res.writeHead(captured.statusCode, headers);
+    res.end(outBuf);
+}
+
 async function handleMerged(req, res, pathname) {
     if (pathname.startsWith('/merged/ai-settings')) {
         if (await handleAiSettings(req, res, pathname)) return;
@@ -813,8 +853,12 @@ function dispatch(req, res) {
             subs.douer.handle(req, res);
             return;
         }
-        if (pathname === '/homepage' || pathname.startsWith('/homepage/')
-            || pathname === '/search-suggest') {
+        if (pathname === '/homepage' && req.method === 'GET') {
+            // douer CatPawPlay 首页 + merge-layer 🧹 AI助手 button.
+            handleHomepage(req, res);
+            return;
+        }
+        if (pathname.startsWith('/homepage/') || pathname === '/search-suggest') {
             // douer page routes advertised in its /config (homePageUrl,
             // searchSuggestionUrl); /homepage JS POSTs to /homepage/open.
             // Neither XPTV nor catpaw registers these paths.
