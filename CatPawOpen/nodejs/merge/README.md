@@ -3,7 +3,9 @@
 One `index.js` containing three finished bundles, so the CatPaw client only
 needs a single `index.js.md5` address. The douer package is the main one:
 its site order and layout come first in `/config`, then the XPTV sites,
-then demo/demo_web/ONE一个/Cookie管家 (62 + 21 + 4 = 87 video sites).
+then ONE一个 (62 + 20 + 1 = 83 video sites; XPTV 配置页面 and catpaw
+视频示例/Web视频示例/Cookie管家 are dropped in mergeConfigJson because
+douer's 通用配置 already covers QR cookie login).
 
 ## Layout
 
@@ -11,14 +13,13 @@ then demo/demo_web/ONE一个/Cookie管家 (62 + 21 + 4 = 87 video sites).
   bundle (stored gzip+base64, 9 MB raw) and its config.
 - `vendor/xptv-index.js`, `vendor/xptv-config.js` — fangkuia/XPTV dist.
 - `vendor/catpaw-index.js`, `vendor/catpaw-config.js` — catpaw-uzn dist
-  bundle (ONE + Cookie Butler spiders) and its config.
+  bundle (ONE spider; demo/demo_web/Cookie管家 sites dropped) and its config.
 - `merged-entry.js` — runtime template: starts all three sub-bundles with
   a fake `catServerFactory` (captures each fastify handler, binds no port),
   learns which sub-bundle owns each `/spider/<seg>/` prefix from their
   `/config` site lists, then serves one real server dispatching `/config`
   (merged JSON, douer first), spider prefixes by owner, `/website` and
-  `/website/*` to douer (exact `/website/` to XPTV config data, matching
-  the URLs the two config spiders generate), `/web` and `/check` to
+  `/website/*` exclusively to douer's 通用配置 page, `/web` and `/check` to
   catpaw, everything else to XPTV. Each sub-bundle gets its own NODE_PATH
   subdirectory (`douer/`, `xptv/`, `catpaw/`) so db files do not clash.
   Note douer also opens a danmu port (9321) in-process, as standalone.
@@ -39,3 +40,12 @@ node merge/build.cjs --install  # also copy to repo root dist/ and dist.zip
 Refresh `vendor/` first when an upstream bundle changes (see header
 comment in `build.cjs`). Root `dist/` and `*.zip` are gitignored; pushing
 the built files requires adding them explicitly.
+
+## Port-0 fix (通用配置 blank page)
+
+The outer server now starts before the sub-bundles and `FakeServer.address()`
+reports the outer server's real port. Previously it reported port 0, so
+douer's baseset spider built the 通用配置 webview URL as
+`http://127.0.0.1:0/website` and the page opened blank. The mock Host header
+used for internal `/config` captures also carries the real port so
+danmu/homepage/search-suggest URLs are correct.

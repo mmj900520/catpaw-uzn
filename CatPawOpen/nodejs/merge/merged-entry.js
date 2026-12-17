@@ -14,9 +14,8 @@
  *     /config                 -> merged JSON (douer sites first, then
  *                                XPTV, then catpaw demo/ONE/Cookie Butler)
  *     /spider/<seg>/*         -> sub-bundle owning <seg> in its /config
- *     /website, /website/*    -> douer config page (except exact
- *                                /website/ -> XPTV config data, matching
- *                                the URLs the two config spiders generate)
+ *     /website, /website/*    -> douer 通用配置 page (exclusive; the
+ *                                XPTV 配置页面 site was removed)
  *     /web, /check            -> catpaw
  *     everything else         -> XPTV
  * - Each sub-bundle gets its own NODE_PATH subdirectory so their db.json
@@ -49,6 +48,23 @@ const xptvBundle = loadBundle(function (module, exports, require, __filename, __
 /*__XPTV_BUNDLE__*/
 });
 
+// The outer (real) server is started before the sub-bundles so its port
+// is known when they ask for their own address. Sub-bundles build
+// absolute URLs from server.address() (e.g. douer's baseset spider opens
+// the 通用配置 page at `${address().url}/website`); reporting port 0 here
+// made those pages open http://127.0.0.1:0/website and show blank.
+let outerServer = null;
+let subsReady = false;
+
+function outerAddress() {
+    try {
+        const addr = outerServer && typeof outerServer.address === 'function'
+            ? outerServer.address() : null;
+        if (addr && typeof addr === 'object' && addr.port > 0) return addr;
+    } catch (e) { /* fall through */ }
+    return { address: '127.0.0.1', family: 'IPv4', port: 0 };
+}
+
 class FakeServer extends EventEmitter {
     constructor(handle) {
         super();
@@ -65,12 +81,13 @@ class FakeServer extends EventEmitter {
         this.listening = true;
         process.nextTick(() => {
             this.emit('listening');
-            if (cb) cb(null, 'http://127.0.0.1:0');
+            if (cb) cb(null, 'http://127.0.0.1:' + outerAddress().port);
         });
         return this;
     }
     address() {
-        return { address: '127.0.0.1', family: 'IPv4', port: 0 };
+        const addr = outerAddress();
+        return { address: addr.address || '127.0.0.1', family: addr.family || 'IPv4', port: addr.port };
     }
     close(cb) {
         this.listening = false;
@@ -94,7 +111,6 @@ const subs = {
 };
 // spider path segment -> owning sub-bundle, learned from each /config
 const segmentOwner = {};
-let outerServer = null;
 let started = false;
 
 function deepClone(obj) {
@@ -145,7 +161,10 @@ function capture(handle, urlPath, timeoutMs) {
         const req = new http.IncomingMessage(socket);
         req.method = 'GET';
         req.url = urlPath;
-        req.headers = { host: '127.0.0.1' };
+        // Include the real outer port: sub-bundle /config handlers build
+        // absolute URLs (danmu/homepage/search-suggest) from the Host
+        // header and server.address(), both must carry the real port.
+        req.headers = { host: '127.0.0.1:' + outerAddress().port };
         req.httpVersion = '1.1';
         req.httpVersionMajor = 1;
         req.httpVersionMinor = 1;
@@ -179,6 +198,13 @@ function capture(handle, urlPath, timeoutMs) {
     });
 }
 
+// Sites dropped at the user's request: XPTV 配置页面 and catpaw
+// 视频示例/Web视频示例/Cookie管家 (douer's 通用配置 already covers
+// QR cookie login). ONE一个 and the other 20 XPTV sites stay.
+const DROP_SITE_KEYS = new Set([
+    'nodejs_qrcode', 'nodejs_demo', 'nodejs_demo_web', 'nodejs_cookiebutler',
+]);
+
 function mergeConfigJson(douerCfg, xptvCfg, catpawCfg) {
     // douer is the main package: its top-level layout (video extras, color)
     // and site order come first; XPTV then catpaw sites are appended.
@@ -190,7 +216,7 @@ function mergeConfigJson(douerCfg, xptvCfg, catpawCfg) {
         const usedKeys = new Set();
         const sites = [];
         for (const site of dSites.concat(xSites, cSites)) {
-            if (!site) continue;
+            if (!site || DROP_SITE_KEYS.has(site.key)) continue;
             const copy = Object.assign({}, site);
             if (usedKeys.has(copy.key)) copy.key = copy.key + '_extra';
             usedKeys.add(copy.key);
@@ -225,6 +251,11 @@ async function handleConfig(req, res) {
 function dispatch(req, res) {
     try {
         const pathname = String(req.url || '/').split('?')[0];
+        if (!subsReady) {
+            res.writeHead(503, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'merged: starting' }));
+            return;
+        }
         if (pathname === '/config') {
             handleConfig(req, res);
             return;
@@ -233,12 +264,8 @@ function dispatch(req, res) {
             subs.catpaw.handle(req, res);
             return;
         }
-        if (pathname === '/website/') {
-            // XPTV config spider generates /website/ for its config data
-            subs.xptv.handle(req, res);
-            return;
-        }
         if (pathname === '/website' || pathname.startsWith('/website/')) {
+            // douer 通用配置 owns /website exclusively (XPTV 配置页面 removed)
             subs.douer.handle(req, res);
             return;
         }
@@ -288,6 +315,35 @@ async function start(config) {
     const savedNodePath = process.env.NODE_PATH;
     const savedDevPort = process.env.DEV_HTTP_PORT;
     const baseNodePath = savedNodePath || '.';
+    // Start the outer server FIRST so its real port is known before the
+    // sub-bundles start: they capture server.address() into the absolute
+    // URLs they hand the client (config pages, danmu, proxy links).
+    subsReady = false;
+    outerServer = typeof realFactory === 'function' ? realFactory(dispatch) : http.createServer(dispatch);
+    const port = savedDevPort || 0;
+    if (outerServer && typeof outerServer.listen === 'function') {
+        await new Promise((resolve) => {
+            let done = false;
+            const finish = () => { if (!done) { done = true; resolve(); } };
+            try {
+                outerServer.listen({ port, host: '127.0.0.1' }, finish);
+            } catch (e) {
+                finish();
+            }
+            // Host factories may already be listening or never call back.
+            const deadline = Date.now() + 5000;
+            const poll = () => {
+                if (done) return;
+                if (outerAddress().port > 0 || Date.now() > deadline) { finish(); return; }
+                setTimeout(poll, 50);
+            };
+            poll();
+        });
+        try {
+            const addr = outerServer.address && outerServer.address();
+            console.log('[merged] listening', addr ? (addr.address + ':' + addr.port) : port);
+        } catch (e) { /* ignore */ }
+    }
     // Sub-bundles must not bind the dev port (their servers are fake anyway,
     // but keep their listen options at port 0).
     delete process.env.DEV_HTTP_PORT;
@@ -304,22 +360,14 @@ async function start(config) {
         // request time; catpaw only used it at start (db path captured).
         process.env.NODE_PATH = path.join(baseNodePath, 'xptv');
     }
-    outerServer = typeof realFactory === 'function' ? realFactory(dispatch) : http.createServer(dispatch);
-    const port = process.env.DEV_HTTP_PORT || 0;
-    if (outerServer && typeof outerServer.listen === 'function') {
-        outerServer.listen({ port, host: '127.0.0.1' }, () => {
-            try {
-                const addr = outerServer.address && outerServer.address();
-                console.log('[merged] listening', addr ? (addr.address + ':' + addr.port) : port);
-            } catch (e) { /* ignore */ }
-        });
-    }
+    subsReady = true;
     started = true;
     return outerServer;
 }
 
 async function stop() {
     started = false;
+    subsReady = false;
     if (outerServer) {
         try { outerServer.close(() => {}); } catch (e) { /* ignore */ }
         outerServer = null;
