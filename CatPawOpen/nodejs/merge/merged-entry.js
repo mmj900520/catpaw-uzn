@@ -876,7 +876,7 @@ function dispatch(req, res) {
             // (本地JS/外部猫源/Emby/Alist/CMS) after startup learning.
             const owner = segmentOwner[seg] || 'douer';
             const actionM = pathname.match(/^\/spider\/[^/]+\/\d+\/(category|search|detail)$/);
-            if (actionM && req.method === 'POST' && seg !== 'aiassistant' && seg !== 'taiwantv' && seg !== 'baseset') {
+            if (actionM && req.method === 'POST' && seg !== 'aiassistant' && seg !== 'baseset') {
                 const settings = aiSettings();
                 const enabled = actionM[1] === 'detail' ? settings.detailClean : settings.searchClean;
                 if (enabled) {

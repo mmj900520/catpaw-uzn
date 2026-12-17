@@ -3,10 +3,9 @@ import demoWeb from './spider/video/demo_web.js';
 import one from './spider/video/one.js';
 import cookieButler from './spider/video/cookie_butler.js';
 import aiAssistant from './spider/video/ai_assistant.js';
-import taiwanTv from './spider/video/taiwan_tv.js';
 
 // aiAssistant before one so ONE一个 stays the last site in /config
-const spiders = [demo, demoWeb, aiAssistant, taiwanTv, one, cookieButler];
+const spiders = [demo, demoWeb, aiAssistant, one, cookieButler];
 const spiderPrefix = '/spider';
 
 /**
