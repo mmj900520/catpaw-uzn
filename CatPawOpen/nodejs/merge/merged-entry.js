@@ -63,7 +63,29 @@ const xptvBundle = loadBundle(function (module, exports, require, __filename, __
 // made those pages open http://127.0.0.1:0/website and show blank.
 let outerServer = null;
 let subsReady = false;
+let readyPromise = null;
+let resolveReady = null;
 let baseNodePathGlobal = '.';
+
+function armReady() {
+    subsReady = false;
+    readyPromise = new Promise((resolve) => { resolveReady = resolve; });
+}
+function markReady() {
+    subsReady = true;
+    if (resolveReady) { const r = resolveReady; resolveReady = null; r(true); }
+}
+// Wait for sub-bundles instead of answering 503: the client treats a
+// 503 /config during the startup window as an empty source and shows
+// no sites at all (observed on device, first start after seeding).
+function waitReady(timeoutMs) {
+    if (subsReady) return Promise.resolve(true);
+    if (!readyPromise) return Promise.resolve(false);
+    return Promise.race([
+        readyPromise,
+        new Promise((resolve) => setTimeout(() => resolve(subsReady), timeoutMs)),
+    ]);
+}
 
 function outerAddress() {
     try {
@@ -139,7 +161,14 @@ async function startSub(name, config, baseNodePath) {
         return sub.server;
     };
     const result = sub.bundle.start(deepClone(config));
-    if (result && typeof result.then === 'function') await result;
+    if (result && typeof result.then === 'function') {
+        // Do not block startup on the bundle's start() promise: douer
+        // does network work inside it that can take minutes on a bad
+        // network, while its HTTP handler is ready almost immediately.
+        // Readiness is judged by the factory call + /check below.
+        result.catch((e) => console.error(
+            '[merged] sub-bundle', name, 'start() rejected:', e && e.message));
+    }
     // fastify instance creation may happen after an await inside start();
     // wait until the factory was actually called.
     const deadline = Date.now() + 15000;
@@ -860,7 +889,7 @@ async function disabledSiteKeys() {
     // douer 通用配置 站源管理 saves enable toggles to /website/sites/list;
     // honour them for every package's sites, not just douer's.
     try {
-        const r = await capture(subs.douer.handle, '/website/sites/list');
+        const r = await capture(subs.douer.handle, '/website/sites/list', 5000);
         const j = JSON.parse(r.body);
         const list = Array.isArray(j.data) ? j.data : [];
         return new Set(list.filter((i) => i && i.enable === false).map((i) => i.key));
@@ -877,13 +906,26 @@ function learnFromConfig(name, cfg) {
     }
 }
 
+// Capture a sub-bundle config, tolerating a sub that is not up yet
+// (degraded startup): missing subs contribute an empty config so
+// /config never comes back empty while others are available.
+async function captureCfg(name, urlPath) {
+    const handle = subs[name] && subs[name].handle;
+    if (!handle) return { body: JSON.stringify({ video: { sites: [] } }) };
+    try { return await capture(handle, urlPath, 10000); }
+    catch (e) {
+        console.error('[merged] capture', name, urlPath, 'failed:', e && e.message);
+        return { body: JSON.stringify({ video: { sites: [] } }) };
+    }
+}
+
 async function handleConfig(req, res) {
     try {
         const [d, x, c, disabled] = await Promise.all([
-            capture(subs.douer.handle, '/config'),
-            capture(subs.xptv.handle, '/config'),
-            capture(subs.catpaw.handle, '/config'),
-            disabledSiteKeys(),
+            captureCfg('douer', '/config'),
+            captureCfg('xptv', '/config'),
+            captureCfg('catpaw', '/config'),
+            disabledSiteKeys().catch(() => new Set()),
         ]);
         const dCfg = JSON.parse(d.body), xCfg = JSON.parse(x.body), cCfg = JSON.parse(c.body);
         learnFromConfig('douer', dCfg);
@@ -906,9 +948,9 @@ async function handleFullConfig(req, res) {
     // every package's sites (incl. disabled ones), minus dropped/deleted.
     try {
         const [d, x, c] = await Promise.all([
-            capture(subs.douer.handle, '/full-config'),
-            capture(subs.xptv.handle, '/full-config'),
-            capture(subs.catpaw.handle, '/config'),
+            captureCfg('douer', '/full-config'),
+            captureCfg('xptv', '/full-config'),
+            captureCfg('catpaw', '/config'),
         ]);
         const dCfg = JSON.parse(d.body), xCfg = JSON.parse(x.body), cCfg = JSON.parse(c.body);
         learnFromConfig('douer', dCfg);
@@ -926,13 +968,29 @@ async function handleFullConfig(req, res) {
 }
 
 function dispatch(req, res) {
+    if (!subsReady) {
+        // Hold the request until sub-bundles are up (seed fetch + start
+        // is capped well under this), instead of 503 which the client
+        // reads as an empty source. On timeout, fall through to the
+        // degraded handlers: /config still returns whatever subs are
+        // available rather than an empty list.
+        waitReady(15000).then(() => {
+            try { dispatchReady(req, res); }
+            catch (e) {
+                try {
+                    if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' });
+                    res.end(JSON.stringify({ error: String(e && e.message || e) }));
+                } catch (_) { /* socket already gone */ }
+            }
+        });
+        return;
+    }
+    dispatchReady(req, res);
+}
+
+function dispatchReady(req, res) {
     try {
         const pathname = String(req.url || '/').split('?')[0];
-        if (!subsReady) {
-            res.writeHead(503, { 'content-type': 'application/json' });
-            res.end(JSON.stringify({ error: 'merged: starting' }));
-            return;
-        }
         if (pathname === '/config') {
             handleConfig(req, res);
             return;
@@ -1025,7 +1083,8 @@ async function learnSegments() {
 // Existing files are never overwritten. Returns true when seeding ran
 // this start (marker was absent), so Apple Music / Alist defaults are
 // seeded exactly once too and later user deletions stick.
-function fetchText(urlStr, redirects) {
+function fetchText(urlStr, redirects, timeoutMs) {
+    const budget = timeoutMs || 8000;
     return new Promise((resolve, reject) => {
         let u;
         try { u = new URL(urlStr); } catch (e) { reject(e); return; }
@@ -1035,12 +1094,12 @@ function fetchText(urlStr, redirects) {
             port: u.port || (u.protocol === 'http:' ? 80 : 443),
             path: u.pathname + u.search,
             headers: { 'user-agent': 'CatPaw-merged-seed' },
-            timeout: 30000,
+            timeout: budget,
         }, (resp) => {
             if (resp.statusCode >= 300 && resp.statusCode < 400 && resp.headers.location
                 && (redirects || 0) < 5) {
                 resp.resume();
-                resolve(fetchText(new URL(resp.headers.location, u).toString(), (redirects || 0) + 1));
+                resolve(fetchText(new URL(resp.headers.location, u).toString(), (redirects || 0) + 1, budget));
                 return;
             }
             const chunks = [];
@@ -1053,8 +1112,13 @@ function fetchText(urlStr, redirects) {
                 resolve(Buffer.concat(chunks).toString('utf8'));
             });
         });
+        // Hard deadline, not just socket inactivity: a slow-drip
+        // response must not hold startup open.
+        const deadline = setTimeout(
+            () => req.destroy(new Error('fetch deadline ' + budget + 'ms')), budget);
         req.on('timeout', () => req.destroy(new Error('fetch timeout')));
-        req.on('error', reject);
+        req.on('error', (e) => { clearTimeout(deadline); reject(e); });
+        req.on('close', () => clearTimeout(deadline));
     });
 }
 
@@ -1063,16 +1127,29 @@ async function seedDouerCustomSpiders(baseNodePath) {
     const marker = path.join(douerDir, DOUER_SEED_MARKER);
     try {
         if (fs.existsSync(marker)) return false;
-        let seedB64 = null;
-        let lastErr = null;
-        for (const url of DOUER_SEED_URLS) {
-            try {
-                const text = (await fetchText(url)).trim();
-                if (text.length > 100000) { seedB64 = text; break; }
-                lastErr = new Error('seed too small: ' + text.length);
-            } catch (e) { lastErr = e; }
-        }
-        if (!seedB64) throw lastErr || new Error('seed fetch failed');
+        // Race both mirrors in parallel with an ~8s total budget.
+        // Sequential 30s tries blocked startup for up to a minute on
+        // device (raw slow/blocked), during which /config 503'd and
+        // the client showed an empty source. On failure we start
+        // degraded (配置+XPTV+ONE) and retry seeding next start;
+        // the marker is only written after a successful seed.
+        const seedB64 = await new Promise((resolve, reject) => {
+            let pending = DOUER_SEED_URLS.length;
+            let lastErr = null;
+            for (const url of DOUER_SEED_URLS) {
+                fetchText(url, 0, 8000).then((raw) => {
+                    const text = raw.trim();
+                    if (text.length <= 100000) throw new Error('seed too small: ' + text.length);
+                    resolve(text);
+                }).catch((e) => {
+                    lastErr = e;
+                    if (--pending === 0) {
+                        reject(new Error('seed fetch failed: '
+                            + (lastErr && lastErr.message || lastErr)));
+                    }
+                });
+            }
+        });
         // Seed archive: gzipped JSON {filename: source} (tar mangles the
         // Chinese filenames, so a plain JSON map is used instead).
         const files = JSON.parse(zlib.gunzipSync(
@@ -1140,7 +1217,7 @@ async function start(config) {
     // Start the outer server FIRST so its real port is known before the
     // sub-bundles start: they capture server.address() into the absolute
     // URLs they hand the client (config pages, danmu, proxy links).
-    subsReady = false;
+    armReady();
     outerServer = typeof realFactory === 'function' ? realFactory(dispatch) : http.createServer(dispatch);
     const port = savedDevPort || 0;
     if (outerServer && typeof outerServer.listen === 'function') {
@@ -1171,10 +1248,16 @@ async function start(config) {
     delete process.env.DEV_HTTP_PORT;
     const douerSeeded = await seedDouerCustomSpiders(baseNodePath);
     try {
-        await startSub('douer', config, baseNodePath);
-        if (douerSeeded) await seedDouerDefaults();
-        await startSub('xptv', config, baseNodePath);
-        await startSub('catpaw', config, baseNodePath);
+        // A failing sub must not take the whole source down: start
+        // each independently and serve whatever came up.
+        try {
+            await startSub('douer', config, baseNodePath);
+            if (douerSeeded) await seedDouerDefaults();
+        } catch (e) { console.error('[merged] douer start failed:', e && e.message); }
+        try { await startSub('xptv', config, baseNodePath); }
+        catch (e) { console.error('[merged] xptv start failed:', e && e.message); }
+        try { await startSub('catpaw', config, baseNodePath); }
+        catch (e) { console.error('[merged] catpaw start failed:', e && e.message); }
         await learnSegments();
     } finally {
         globalThis.catServerFactory = realFactory;
@@ -1184,14 +1267,14 @@ async function start(config) {
         // request time; catpaw only used it at start (db path captured).
         process.env.NODE_PATH = path.join(baseNodePath, 'xptv');
     }
-    subsReady = true;
+    markReady();
     started = true;
     return outerServer;
 }
 
 async function stop() {
     started = false;
-    subsReady = false;
+    armReady();
     if (outerServer) {
         try { outerServer.close(() => {}); } catch (e) { /* ignore */ }
         outerServer = null;
