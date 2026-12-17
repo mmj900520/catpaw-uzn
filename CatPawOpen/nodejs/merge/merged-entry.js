@@ -328,10 +328,360 @@ function hostBase(req) {
     return 'http://' + host;
 }
 
+// ---------- AI助手 title cleaning (ReelFlow-style) ----------
+// Settings + cache live in the runtime data dir only; no key is built in.
+// Cleaning intercepts spider category/search/detail JSON responses in the
+// merge layer. /website and /homepage are never touched or injected.
+const https = require('https');
+const crypto = require('crypto');
+
+const AI_PROVIDERS = {
+    'OpenAI': { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+    'DeepSeek': { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+    'Anthropic': { baseUrl: 'https://api.anthropic.com/v1', model: 'claude-3-5-haiku-latest' },
+    'Google Gemini': { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.0-flash' },
+    '硅基流动': { baseUrl: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-7B-Instruct' },
+    'OpenRouter': { baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini' },
+    '智谱': { baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash' },
+    '自定义': { baseUrl: '', model: '' },
+};
+const AI_DEFAULTS = {
+    provider: '智谱', protocol: 'openai',
+    baseUrl: AI_PROVIDERS['智谱'].baseUrl, model: AI_PROVIDERS['智谱'].model,
+    apiKey: '', detailClean: true, keepSize: true, searchClean: true,
+};
+function aiSettings() {
+    const s = readJsonFile('ai-settings.json', {});
+    return Object.assign({}, AI_DEFAULTS, (s && typeof s === 'object') ? s : {});
+}
+function aiCache() {
+    const c = readJsonFile('ai-clean-cache.json', {});
+    return (c && typeof c === 'object' && !Array.isArray(c)) ? c : {};
+}
+
+// Local rules: strip promo urls / ad words / quality tags / junk brackets.
+// keepSize=true preserves 4K/1080p/大小-style info in the title.
+function localCleanTitle(raw, keepSize) {
+    let s = String(raw == null ? '' : raw);
+    if (!s) return s;
+    s = s.replace(/https?:\/\/[^\s\]】）)]+/gi, ' ');
+    s = s.replace(/\b(?:www\.)?[a-z0-9-]+\.(?:com|net|org|xyz|top|cc|io|me|tv|vip|site|online|club|pro|live|fun|icu|app|link|shop|store|info|biz|cn)\b/gi, ' ');
+    s = s.replace(/(?:加|加微信|微信|QQ|qq|电报|TG|tg|Telegram|公众号|扫码|下载APP|下载app|最新地址|备用地址|防失联|收藏本站|广告|推广|博彩|棋牌|彩票|娱乐城|首存|注册送|免费看|在线看|高清在线|全集在线)[^\s\]】）)]*/g, ' ');
+    if (!keepSize) {
+        s = s.replace(/(?:4K|8K|2160P|1080P|720P|480P|HDR10?\+?|杜比视界|蓝光|超清|高清|标清|原盘|REMUX|WEB-?DL|BluRay|x26[45]|HEVC|H\.?26[45]|AV1|10bit)/gi, ' ');
+        s = s.replace(/\b(?:HD|FHD|UHD|AAC|DTS)\b/gi, ' ');
+        s = s.replace(/\b\d+(?:\.\d+)?\s*(?:GB|MB|G|M)\b/gi, ' ');
+    }
+    s = s.replace(/[\[【（(][^\]】）)]*(?:广告|推广|www\.|http|\.com|\.net|\.xyz|微信|QQ|下载)[^\]】）)]*[\]】）)]/gi, ' ');
+    s = s.replace(/[\[【]\s*[\]】]/g, ' ').replace(/[（(]\s*[）)]/g, ' ');
+    s = s.replace(/[|｜/\\_~～·•\-—–=＋+]{2,}/g, ' ');
+    s = s.replace(/\s+/g, ' ').replace(/^[\s\-—–|｜·•:：,，.。]+|[\s\-—–|｜·•:：,，]+$/g, '').trim();
+    return s || String(raw).trim();
+}
+
+function aiHttpPostJson(urlStr, apiKey, payload, timeoutMs) {
+    return new Promise((resolve, reject) => {
+        let u;
+        try { u = new URL(urlStr); } catch (e) { reject(new Error('接口地址无效')); return; }
+        const body = Buffer.from(JSON.stringify(payload), 'utf8');
+        const lib = u.protocol === 'http:' ? http : https;
+        const req = lib.request({
+            method: 'POST', hostname: u.hostname,
+            port: u.port || (u.protocol === 'http:' ? 80 : 443),
+            path: u.pathname + u.search,
+            headers: {
+                'content-type': 'application/json',
+                'content-length': body.length,
+                'authorization': 'Bearer ' + apiKey,
+            },
+            timeout: timeoutMs,
+        }, (resp) => {
+            const chunks = [];
+            resp.on('data', (c) => chunks.push(c));
+            resp.on('end', () => resolve({ status: resp.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+        });
+        req.on('timeout', () => req.destroy(new Error('请求超时')));
+        req.on('error', reject);
+        req.end(body);
+    });
+}
+function aiChatUrl(baseUrl) {
+    const b = String(baseUrl || '').replace(/\/+$/, '');
+    return /\/chat\/completions$/.test(b) ? b : b + '/chat/completions';
+}
+async function aiCleanBatch(texts, settings) {
+    // Returns array aligned with texts, or null on any failure.
+    const keepNote = settings.keepSize
+        ? '保留 4K/1080P/文件大小等资源信息。' : '去掉 4K/1080P/文件大小等资源信息。';
+    const prompt = '你是影视标题净化助手。把下面 JSON 数组中的每个标题/集名净化：去掉广告词、推广网址、'
+        + '站点名、多余括号和符号，只保留片名/集名本身（如“第3集”保留集数）。' + keepNote
+        + '不要翻译、不要改写片名。只输出一个 JSON 字符串数组，长度和顺序与输入一致，不要任何解释。\n'
+        + JSON.stringify(texts);
+    const r = await aiHttpPostJson(aiChatUrl(settings.baseUrl), settings.apiKey, {
+        model: settings.model,
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0,
+    }, 2500);
+    if (r.status < 200 || r.status >= 300) return null;
+    const j = JSON.parse(r.body);
+    const content = j && j.choices && j.choices[0] && j.choices[0].message
+        && j.choices[0].message.content;
+    if (typeof content !== 'string') return null;
+    const m = content.match(/\[[\s\S]*\]/);
+    const arr = JSON.parse(m ? m[0] : content);
+    if (!Array.isArray(arr) || arr.length !== texts.length) return null;
+    return arr.map((v, i) => (typeof v === 'string' && v.trim()) ? v.trim() : texts[i]);
+}
+
+// Clean a list of strings: cache -> AI (if key) -> local rules fallback.
+async function cleanTexts(texts, settings) {
+    const out = texts.map((t) => localCleanTitle(t, settings.keepSize));
+    if (!settings.apiKey || !settings.baseUrl || !settings.model) return out;
+    const cache = aiCache();
+    const needIdx = [];
+    const needTexts = [];
+    texts.forEach((t, i) => {
+        const key = crypto.createHash('md5')
+            .update(settings.model + '|' + (settings.keepSize ? '1' : '0') + '|' + t).digest('hex');
+        if (typeof cache[key] === 'string' && cache[key]) out[i] = cache[key];
+        else if (needTexts.length < 80) { needIdx.push(i); needTexts.push(t); }
+    });
+    if (!needTexts.length) return out;
+    try {
+        const cleaned = await aiCleanBatch(needTexts, settings);
+        if (cleaned) {
+            needIdx.forEach((idx, k) => {
+                out[idx] = cleaned[k];
+                const key = crypto.createHash('md5')
+                    .update(settings.model + '|' + (settings.keepSize ? '1' : '0') + '|' + texts[idx]).digest('hex');
+                cache[key] = cleaned[k];
+            });
+            const keys = Object.keys(cache);
+            if (keys.length > 5000) keys.slice(0, keys.length - 5000).forEach((k) => delete cache[k]);
+            writeJsonFile('ai-clean-cache.json', cache);
+        }
+    } catch (e) { /* fall back to local rules already in out */ }
+    return out;
+}
+
+async function cleanSpiderJson(action, json, settings) {
+    const list = Array.isArray(json.list) ? json.list : null;
+    if (!list || !list.length) return false;
+    const jobs = []; // {get,set}
+    for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        if (typeof item.vod_name === 'string' && item.vod_name) {
+            jobs.push({ text: item.vod_name, set: (v) => { item.vod_name = v; } });
+        }
+        if (typeof item.vod_remarks === 'string' && item.vod_remarks) {
+            jobs.push({ text: item.vod_remarks, set: (v) => { item.vod_remarks = v; } });
+        }
+        if (action === 'detail' && typeof item.vod_play_url === 'string' && item.vod_play_url) {
+            const lines = item.vod_play_url.split('$$$');
+            const rebuilt = lines.map((line) => line.split('#').map((ep) => {
+                const i = ep.indexOf('$');
+                if (i <= 0) return ep;
+                const name = ep.slice(0, i), url = ep.slice(i + 1);
+                const holder = { name, url };
+                jobs.push({ text: name, set: (v) => { holder.name = v; }, holder });
+                return holder;
+            }));
+            item.__mergedPlayLines = rebuilt;
+        }
+    }
+    if (!jobs.length) return false;
+    const cleaned = await cleanTexts(jobs.map((j) => j.text), settings);
+    jobs.forEach((j, i) => j.set(cleaned[i]));
+    for (const item of list) {
+        if (item && item.__mergedPlayLines) {
+            item.vod_play_url = item.__mergedPlayLines
+                .map((line) => line.map((ep) => (typeof ep === 'string' ? ep : ep.name + '$' + ep.url)).join('#'))
+                .join('$$$');
+            delete item.__mergedPlayLines;
+        }
+    }
+    return true;
+}
+
+const AI_SETTINGS_HTML = `<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI助手 · 标题净化设置</title>
+<style>
+body{font-family:-apple-system,system-ui,sans-serif;margin:0;padding:16px;background:#f5f5f7;color:#111}
+.card{background:#fff;border-radius:14px;padding:16px;margin-bottom:14px}
+h2{margin:0 0 4px;font-size:19px} .sub{color:#666;font-size:13px;margin-bottom:8px}
+label{display:block;font-size:13px;color:#555;margin:12px 0 5px}
+select,input[type=text],input[type=password]{width:100%;box-sizing:border-box;padding:11px;border:1px solid #ddd;border-radius:9px;font-size:15px;background:#fff}
+.row{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid #eee}
+.row:last-child{border-bottom:none}.row .t{font-size:15px}.row .d{font-size:12px;color:#888;margin-top:2px}
+.switch{position:relative;width:50px;height:30px;flex:none}
+.switch input{opacity:0;width:0;height:0}
+.slider{position:absolute;inset:0;background:#ccc;border-radius:30px;transition:.2s}
+.slider:before{content:"";position:absolute;width:24px;height:24px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s}
+.switch input:checked + .slider{background:#1f6f5b}
+.switch input:checked + .slider:before{transform:translateX(20px)}
+button{width:100%;padding:13px;border:none;border-radius:10px;font-size:16px;margin-top:10px}
+.primary{background:#1f6f5b;color:#fff}.ghost{background:#eee;color:#111}
+#msg{font-size:14px;margin-top:12px;white-space:pre-wrap}
+.note{font-size:12px;color:#888;line-height:1.6}
+</style></head><body>
+<div class="card"><h2>🧹 AI助手</h2><div class="sub">标题 / 集名净化设置</div>
+<label>API 提供商</label><select id="provider"></select>
+<label>接口协议</label><select id="protocol"><option value="openai">OpenAI 兼容</option></select>
+<label>HTTPS 服务地址</label><input type="text" id="baseUrl" placeholder="https://api.example.com/v1">
+<label>模型 ID</label><input type="text" id="model" placeholder="模型名称">
+<label>API Key</label><input type="password" id="apiKey" placeholder="留空则使用本地规则">
+<button class="ghost" id="testBtn">测试模型连接</button>
+<div id="msg"></div></div>
+<div class="card">
+<div class="row"><div><div class="t">详情页集名净化</div><div class="d">净化详情页的标题与每集名称</div></div>
+<label class="switch"><input type="checkbox" id="detailClean"><span class="slider"></span></label></div>
+<div class="row"><div><div class="t">保留资源大小</div><div class="d">净化时保留 4K / 大小等资源信息</div></div>
+<label class="switch"><input type="checkbox" id="keepSize"><span class="slider"></span></label></div>
+<div class="row"><div><div class="t">搜索结果标题净化</div><div class="d">净化分类与搜索结果的标题</div></div>
+<label class="switch"><input type="checkbox" id="searchClean"><span class="slider"></span></label></div>
+<button class="ghost" id="clearBtn">清除净化缓存</button>
+<button class="primary" id="saveBtn">保存</button></div>
+<div class="card note">启用净化后，待整理的标题/集名会发送到所选模型进行处理；API Key 只保存在本机。
+留空 API Key 时使用本地规则（去广告词、推广网址等）。Anthropic / Google Gemini 使用其 OpenAI 兼容端点。</div>
+<script>
+var PROVIDERS=__PROVIDERS__;
+var $=function(id){return document.getElementById(id)};
+var sel=$('provider');
+Object.keys(PROVIDERS).forEach(function(k){var o=document.createElement('option');o.value=k;o.textContent=k;sel.appendChild(o)});
+sel.onchange=function(){var p=PROVIDERS[sel.value];if(p){$('baseUrl').value=p.baseUrl;$('model').value=p.model}};
+function msg(t){$('msg').textContent=t}
+function collect(){return{provider:sel.value,protocol:$('protocol').value,baseUrl:$('baseUrl').value.trim(),
+model:$('model').value.trim(),apiKey:$('apiKey').value.trim(),
+detailClean:$('detailClean').checked,keepSize:$('keepSize').checked,searchClean:$('searchClean').checked}}
+fetch('/merged/ai-settings/data').then(function(r){return r.json()}).then(function(j){
+var s=j.data||{};sel.value=s.provider||'智谱';$('baseUrl').value=s.baseUrl||'';$('model').value=s.model||'';
+$('apiKey').placeholder=s.hasKey?'已保存（留空保持不变）':'留空则使用本地规则';
+$('detailClean').checked=!!s.detailClean;$('keepSize').checked=!!s.keepSize;$('searchClean').checked=!!s.searchClean;
+}).catch(function(e){msg('读取设置失败：'+e)});
+$('saveBtn').onclick=function(){fetch('/merged/ai-settings/save',{method:'POST',
+headers:{'content-type':'application/json'},body:JSON.stringify(collect())})
+.then(function(r){return r.json()}).then(function(j){msg(j.code===0?'✅ 已保存':'保存失败：'+(j.message||''))})
+.catch(function(e){msg('保存失败：'+e)})};
+$('testBtn').onclick=function(){msg('测试中…');fetch('/merged/ai-settings/test',{method:'POST',
+headers:{'content-type':'application/json'},body:JSON.stringify(collect())})
+.then(function(r){return r.json()}).then(function(j){msg((j.ok?'✅ ':'❌ ')+(j.message||''))})
+.catch(function(e){msg('❌ 测试失败：'+e)})};
+$('clearBtn').onclick=function(){fetch('/merged/ai-settings/clear-cache',{method:'POST'})
+.then(function(r){return r.json()}).then(function(){msg('✅ 净化缓存已清除')})
+.catch(function(e){msg('清除失败：'+e)})};
+</script></body></html>`;
+
+async function handleAiSettings(req, res, pathname) {
+    if (pathname === '/merged/ai-settings' && req.method === 'GET') {
+        const body = AI_SETTINGS_HTML.replace('__PROVIDERS__', JSON.stringify(AI_PROVIDERS));
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(body) });
+        res.end(body);
+        return true;
+    }
+    if (pathname === '/merged/ai-settings/data' && req.method === 'GET') {
+        const s = aiSettings();
+        sendJson(res, 200, { code: 0, data: {
+            provider: s.provider, protocol: s.protocol, baseUrl: s.baseUrl, model: s.model,
+            hasKey: !!s.apiKey, detailClean: !!s.detailClean, keepSize: !!s.keepSize,
+            searchClean: !!s.searchClean,
+        } });
+        return true;
+    }
+    if (pathname === '/merged/ai-settings/save' && req.method === 'POST') {
+        let body = {};
+        try { body = JSON.parse((await readBody(req)).toString('utf8') || '{}'); } catch (e) { /* ignore */ }
+        const cur = aiSettings();
+        const next = {
+            provider: String(body.provider || cur.provider),
+            protocol: 'openai',
+            baseUrl: String(body.baseUrl || '').trim(),
+            model: String(body.model || '').trim(),
+            // empty key field keeps the saved key (page never shows it)
+            apiKey: body.apiKey ? String(body.apiKey).trim() : cur.apiKey,
+            detailClean: !!body.detailClean, keepSize: !!body.keepSize, searchClean: !!body.searchClean,
+        };
+        writeJsonFile('ai-settings.json', next);
+        sendJson(res, 200, { code: 0, message: 'saved' });
+        return true;
+    }
+    if (pathname === '/merged/ai-settings/clear-cache' && req.method === 'POST') {
+        writeJsonFile('ai-clean-cache.json', {});
+        sendJson(res, 200, { code: 0, message: 'cleared' });
+        return true;
+    }
+    if (pathname === '/merged/ai-settings/test' && req.method === 'POST') {
+        let body = {};
+        try { body = JSON.parse((await readBody(req)).toString('utf8') || '{}'); } catch (e) { /* ignore */ }
+        const cur = aiSettings();
+        const baseUrl = String(body.baseUrl || cur.baseUrl || '').trim();
+        const model = String(body.model || cur.model || '').trim();
+        const apiKey = body.apiKey ? String(body.apiKey).trim() : cur.apiKey;
+        if (!apiKey) {
+            sendJson(res, 200, { code: 0, ok: false, message: '未填 API Key，将使用本地规则净化' });
+            return true;
+        }
+        if (!baseUrl || !model) {
+            sendJson(res, 200, { code: 0, ok: false, message: '请先填写服务地址和模型 ID' });
+            return true;
+        }
+        try {
+            const r = await aiHttpPostJson(aiChatUrl(baseUrl), apiKey, {
+                model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1,
+            }, 10000);
+            if (r.status >= 200 && r.status < 300) {
+                sendJson(res, 200, { code: 0, ok: true, message: '连接成功，模型 ' + model + ' 可用' });
+            } else {
+                let detail = '';
+                try { const j = JSON.parse(r.body); detail = (j.error && (j.error.message || j.error.code)) || ''; } catch (e) { /* ignore */ }
+                sendJson(res, 200, { code: 0, ok: false, message: '连接失败（HTTP ' + r.status + '）' + (detail ? '：' + detail : '') });
+            }
+        } catch (e) {
+            sendJson(res, 200, { code: 0, ok: false, message: '连接失败：' + (e && e.message || e) });
+        }
+        return true;
+    }
+    return false;
+}
+
+// Intercept a spider category/search/detail response and clean titles.
+// Strict gating: only 200 + application/json is modified; anything else
+// (or any error) is forwarded byte-for-byte with original headers.
+async function handleSpiderClean(req, res, owner, action) {
+    const bodyBuf = await readBody(req);
+    let captured;
+    try {
+        captured = await captureReq(subs[owner].handle, req.method, req.url, req.headers, bodyBuf, 60000);
+    } catch (e) {
+        res.writeHead(502, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: String(e && e.message || e) }));
+        return;
+    }
+    const headers = Object.assign({}, captured.headers);
+    delete headers['content-length'];
+    delete headers['transfer-encoding'];
+    delete headers['connection'];
+    let outBuf = captured.bodyBuf;
+    const ctype = String(headers['content-type'] || '').toLowerCase();
+    if (captured.statusCode === 200 && ctype.includes('application/json')) {
+        try {
+            const json = JSON.parse(captured.body);
+            const settings = aiSettings();
+            if (await cleanSpiderJson(action, json, settings)) {
+                outBuf = Buffer.from(JSON.stringify(json), 'utf8');
+            }
+        } catch (e) { outBuf = captured.bodyBuf; }
+    }
+    headers['content-length'] = String(outBuf.length);
+    res.writeHead(captured.statusCode, headers);
+    res.end(outBuf);
+}
+
 async function handleMerged(req, res, pathname) {
-    // Only the swipe-delete site list remains; AI助手/title cleaning and
-    // the /website injection were removed at the user's request (the
-    // injected script rendered as raw text in the device webview).
+    if (pathname.startsWith('/merged/ai-settings')) {
+        if (await handleAiSettings(req, res, pathname)) return;
+    }
     if (pathname === '/merged/deleted-sites' && req.method === 'GET') {
         sendJson(res, 200, { code: 0, data: [...deletedSiteKeys()] });
         return;
@@ -478,6 +828,15 @@ function dispatch(req, res) {
             // Unknown segments are douer dynamic sites added in 通用配置
             // (本地JS/外部猫源/Emby/Alist/CMS) after startup learning.
             const owner = segmentOwner[seg] || 'douer';
+            const actionM = pathname.match(/^\/spider\/[^/]+\/\d+\/(category|search|detail)$/);
+            if (actionM && req.method === 'POST' && seg !== 'aiassistant' && seg !== 'baseset') {
+                const settings = aiSettings();
+                const enabled = actionM[1] === 'detail' ? settings.detailClean : settings.searchClean;
+                if (enabled) {
+                    handleSpiderClean(req, res, owner, actionM[1]);
+                    return;
+                }
+            }
             subs[owner].handle(req, res);
             return;
         }
