@@ -1,71 +1,70 @@
 'use strict';
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.default = {
-  "ali": {
-    "token": "",
-    "token280": "token280"
+  "demo": {
+    "url": "https://cj.ffzyapi.com/api.php/provide/vod/from/ffm3u8",
+    "categories": [
+      "国产剧",
+      "香港剧",
+      "韩国剧",
+      "欧美剧",
+      "台湾剧",
+      "日本剧",
+      "海外剧",
+      "泰国剧",
+      "短剧",
+      "动作片",
+      "喜剧片",
+      "爱情片",
+      "科幻片",
+      "恐怖片",
+      "剧情片",
+      "战争片",
+      "动漫片",
+      "大陆综艺",
+      "港台综艺",
+      "日韩综艺",
+      "欧美综艺",
+      "国产动漫",
+      "日韩动漫",
+      "欧美动漫",
+      "港台动漫",
+      "海外动漫",
+      "记录片"
+    ]
   },
-  "quark": {
-    "cookie": ""
+  "demo_web": {
+    "url": "https://cj.ffzyapi.com/api.php/provide/vod/from/ffm3u8",
+    "categories": [
+      "国产剧",
+      "香港剧",
+      "韩国剧",
+      "欧美剧",
+      "台湾剧",
+      "日本剧",
+      "海外剧",
+      "泰国剧",
+      "短剧",
+      "动作片",
+      "喜剧片",
+      "爱情片",
+      "科幻片",
+      "恐怖片",
+      "剧情片",
+      "战争片",
+      "动漫片",
+      "大陆综艺",
+      "港台综艺",
+      "日韩综艺",
+      "欧美综艺",
+      "国产动漫",
+      "日韩动漫",
+      "欧美动漫",
+      "港台动漫",
+      "海外动漫",
+      "记录片"
+    ]
   },
-  "uc": {
-    "cookie": "cookie",
-    "token": "token",
-    "ut": "ut"
-  },
-  "y115": {
-    "cookie": ""
-  },
-  "baidu": {
-    "cookie": ""
-  },
-  "muou": {
-    "url": ""
-  },
-  "wogg": {
-    "url": ""
-  },
-  "leijing": {
-    "url": ""
-  },
-  "tgsou": {
-    "tgPic": false,
-    "count": 0,
-    "url": "",
-    "channelUsername": ""
-  },
-  "tgchannel": {},
-  "sites": {
-    "list": []
-  },
-  "pans": {
-    "list": []
-  },
-  "danmu": {
-    "urls": [
-      {
-        "address": "https://danmuapi-ten-iota.vercel.app",
-        "name": "默认服务器"
-      }
-    ],
-    "autoPush": true
-  },
-  "t4": {
-    "list": []
-  },
-  "cms": {
-    "list": []
-  },
-  "alist": [
-    {
-      "name": "🐉神族九帝",
-      "server": "https://alist.shenzjd.com"
-    },
-    {
-      "name": "💢repl",
-      "server": "https://ali.liucn.repl.co"
-    }
-  ],
   "color": [
     {
       "light": {
@@ -278,68 +277,243 @@ exports.default = {
       }
     }
   ],
-  "demo": {
-    "url": "https://cj.ffzyapi.com/api.php/provide/vod/from/ffm3u8",
-    "categories": [
-      "国产剧",
-      "香港剧",
-      "韩国剧",
-      "欧美剧",
-      "台湾剧",
-      "日本剧",
-      "海外剧",
-      "泰国剧",
-      "短剧",
-      "动作片",
-      "喜剧片",
-      "爱情片",
-      "科幻片",
-      "恐怖片",
-      "剧情片",
-      "战争片",
-      "动漫片",
-      "大陆综艺",
-      "港台综艺",
-      "日韩综艺",
-      "欧美综艺",
-      "国产动漫",
-      "日韩动漫",
-      "欧美动漫",
-      "港台动漫",
-      "海外动漫",
-      "记录片"
+  "ali": {
+    "token": "",
+    "token280": "token280"
+  },
+  "quark": {
+    "cookie": ""
+  },
+  "uc": {
+    "cookie": "cookie",
+    "token": "token",
+    "ut": "ut"
+  },
+  "y115": {
+    "cookie": ""
+  },
+  "baidu": {
+    "cookie": ""
+  },
+  "tianyi": {
+    "username": "",
+    "password": ""
+  },
+  "yidong": {
+    "authorization": ""
+  },
+  "pikpak": {
+    "username": "",
+    "password": "",
+    "refresh_token": "",
+    "device_id": "",
+    "auth_client_id": "",
+    "user_id": ""
+  },
+  "pan123": {
+    "username": "",
+    "password": ""
+  },
+  "muou": {
+    "url": ""
+  },
+  "wogg": {
+    "url": ""
+  },
+  "leijing": {
+    "url": ""
+  },
+  "duoduo": {
+    "urls": [
+      "https://tv.214521.xyz",
+      "https://tv.yydsys.cc",
+      "https://tv.yydsys.top"
     ]
   },
-  "demo_web": {
-    "url": "https://cj.ffzyapi.com/api.php/provide/vod/from/ffm3u8",
-    "categories": [
-      "国产剧",
-      "香港剧",
-      "韩国剧",
-      "欧美剧",
-      "台湾剧",
-      "日本剧",
-      "海外剧",
-      "泰国剧",
-      "短剧",
-      "动作片",
-      "喜剧片",
-      "爱情片",
-      "科幻片",
-      "恐怖片",
-      "剧情片",
-      "战争片",
-      "动漫片",
-      "大陆综艺",
-      "港台综艺",
-      "日韩综艺",
-      "欧美综艺",
-      "国产动漫",
-      "日韩动漫",
-      "欧美动漫",
-      "港台动漫",
-      "海外动漫",
-      "记录片"
+  "zhizhen": {
+    "urls": [
+      "http://www.miqk.cc",
+      "https://mihdr.top",
+      "https://www.mihdr.top",
+      "https://www.miqk.cc",
+      "https://www.zhizhenpan.fun",
+      "https://xiaomi666.fun",
+      "https://xiaomiai.site"
     ]
+  },
+  "ouge": {
+    "urls": [
+      "https://woog.430520.xyz",
+      "https://woog.nxog.eu.org",
+      "https://woog.nxog.fun"
+    ]
+  },
+  "labi": {
+    "urls": [
+      "http://feimo.fun",
+      "http://fmao.shop",
+      "http://fmao.site",
+      "http://xiaocge.fun",
+      "http://xiaocgege.shop",
+      "https://feimao666.fun"
+    ]
+  },
+  "kuaiying": {
+    "urls": [
+      "http://38.76.197.172:12521",
+      "http://xsayang.fun:12512"
+    ]
+  },
+  "huban": {
+    "urls": [
+      "http://38.76.197.172:16969",
+      "http://xhban.xyz:20720"
+    ]
+  },
+  "erxiao": {
+    "urls": [
+      "https://www.2xiaopan.top/",
+      "https://2xiaopan.top/",
+      "https://www.erxiaozhan.top/",
+      "https://www.2xiaozhan.top/",
+      "https://wexwp.cc/"
+    ]
+  },
+  "shandian": {
+    "urls": [
+      "http://shandian.blog",
+      "https://sd.sduc.site"
+    ]
+  },
+  "wouniu": {
+    "urls": [
+      "https://wn4k.com"
+    ]
+  },
+  "tgsou": {
+    "tgPic": false,
+    "count": 0,
+    "url": "",
+    "channelUsername": ""
+  },
+  "tgchannel": {},
+  "sites": {
+    "list": []
+  },
+  "pans": {
+    "list": []
+  },
+  "danmuBuiltin": {
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 9321,
+    "token": "87654321",
+    "autoStart": true
+  },
+  "danmu": {
+    "urls": [
+      {
+        "address": "https://danmuapi-ten-iota.vercel.app",
+        "name": "默认服务器"
+      }
+    ],
+    "autoPush": true
+  },
+  "t4": {
+    "list": []
+  },
+  "catpaw": {
+    "list": []
+  },
+  "cms": {
+    "list": []
+  },
+  "pansou": {
+    "api_urls": "https://so.111651.xyz",
+    "channels": "",
+    "plugins": "",
+    "cloud_types": "",
+    "include": "",
+    "exclude": "",
+    "count": 20,
+    "pancheck": "",
+    "pancheck_enabled": false,
+    "pancheck_mode": "off"
+  },
+  "emby": [
+    {
+      "name": "embysim服",
+      "server": "http://192.168.50.119:8096",
+      "username": "emby",
+      "password": "1234",
+      "deviceName": "Hills Windows",
+      "client": "Hills Windows",
+      "clientVersion": "0.2.3",
+      "enablePlaybackReport": true
+    },
+    {
+      "name": "示例",
+      "server": "",
+      "username": "",
+      "password": "",
+      "deviceName": "",
+      "client": "",
+      "clientVersion": "",
+      "enablePlaybackReport": false
+    }
+  ],
+  "live": [
+    {
+      "name": "",
+      "url": "",
+      "ua": "okhttp/3.15",
+      "enabled": true,
+      "logoUrl": ""
+    }
+  ],
+  "alist": [
+    {
+      "name": "🐉神族九帝",
+      "server": "https://alist.shenzjd.com"
+    },
+    {
+      "name": "💢repl",
+      "server": "https://ali.liucn.repl.co"
+    }
+  ],
+  "alist_tvbox": {
+    "base_url": "http://127.0.0.1:4567",
+    "token": "",
+    "custom_classes": ""
+  },
+  "webdav": [
+    {
+      "name": "亿苯正经",
+      "server": "https://pan.lm379.cn:443",
+      "path": "/dav",
+      "username": "public_dav",
+      "password": "public",
+      "enabled": true
+    },
+    {
+      "name": "追番",
+      "server": "https://zhuifan.link:443",
+      "path": "/dav",
+      "username": "zhuifan",
+      "password": "zhuifan",
+      "enabled": true
+    },
+    {
+      "name": "七米兰",
+      "server": "https://al.chirmyram.com",
+      "path": "/dav",
+      "username": "alist",
+      "password": "alist",
+      "enabled": true
+    }
+  ],
+  "bilibili": {
+    "cookie": "",
+    "classes": ""
   }
 };
