@@ -3,7 +3,7 @@
 One `index.js` containing three finished bundles, so the CatPaw client only
 needs a single `index.js.md5` address. The douer package is the main one:
 its site order and layout come first in `/config`, then the XPTV sites,
-then ONE一个 and 🧹 AI助手 (62 + 19 + 1 + 1 = 83 video sites; XPTV
+then ONE一个 (62 + 19 + 1 = 82 video sites; XPTV
 配置页面/📺直播源 and catpaw 视频示例/Web视频示例/Cookie管家 are dropped
 in mergeConfigJson because douer's 通用配置 already covers QR cookie login).
 
@@ -22,9 +22,9 @@ in mergeConfigJson because douer's 通用配置 already covers QR cookie login).
   douer's 通用配置 站源管理 table, which reads it — routing it to XPTV hid
   douer's 62 sites from settings), spider prefixes by owner (unknown
   segments go to douer: sites added in 通用配置 after startup), `/website`
-  (douer's 通用配置 page with injected swipe-left-to-delete on 站源管理 rows
-  plus 🧹 AI助手 / 恢复已删站源 floating buttons) and `/website/*`
-  exclusively to douer, `/homepage`,
+  and `/website/*` exclusively to douer, served untouched (the earlier
+  swipe-delete/AI助手 injection rendered as raw JS text in the device
+  webview and was removed; 通用配置 must stay byte-for-byte douer's), `/homepage`,
   `/homepage/*` (CatPawPlay 首页, incl. POST `/homepage/open`) and
   `/search-suggest` to douer (its `/config` homePageUrl /
   searchSuggestionUrl; neither XPTV nor catpaw registers them), `/web` and
@@ -58,26 +58,20 @@ douer's baseset spider built the 通用配置 webview URL as
 used for internal `/config` captures also carries the real port so
 danmu/homepage/search-suggest URLs are correct.
 
-## Merge-layer extras (/merged/*, 🧹 AI助手)
+## Merge-layer extras (/merged/*)
 
-- Title cleaning: category/search/detail spider responses are proxied and
-  `vod_name`/`vod_remarks`/episode names cleaned. Local rules on by
-  default (ad phrases, URLs, promo brackets, quality/version tags); AI
-  cleaning optional with the user's own OpenAI-compatible endpoint/model/Key
-  (default Zhipu `glm-4-flash`, no Key built in), batched + cached + 2.5 s
-  timeout, any failure falls back to local rules. Settings at
-  `/merged/ai-settings`, also via the 🧹 AI助手 site (last in the list) or
-  the floating button on 通用配置. Settings persist in `titleclean.json`
-  under the host data dir; the Key is never echoed back.
-- Swipe-delete: deleting a site in 通用配置 站源管理 stores its key in
-  `deleted-sites.json`; `/config` and `/full-config` filter it out.
-  恢复已删站源 floating button restores all. Enable toggles saved by
-  douer's settings (`/website/sites/list`) are honoured for all packages.
+- Deleted sites: `/merged/delete-site`, `/merged/restore-sites`,
+  `/merged/deleted-sites` maintain `deleted-sites.json`; `/config` and
+  `/full-config` filter those keys out. (The swipe-left-to-delete UI
+  injection and the 🧹 AI助手 title-cleaning site/interceptor were
+  removed 2026-12-17 at the user's request: on device the 通用配置 page
+  rendered as raw JS text. Spider responses are now passed through
+  untouched, byte-for-byte.)
+- Enable toggles saved by douer's settings (`/website/sites/list`) are
+  honoured for all packages.
 - douer subscription routes `/t4`, `/uz`, `/index.js.md5` dispatch to douer.
 - Captured sub-bundle responses parse the raw header block (fastify's
   `writeHead` headers are invisible to `res.getHeaders()`; dropping
   content-type made the client reject category JSON and render /website
-  as raw text). Chunked bodies are decoded, `accept-encoding` is not
-  forwarded, and title-cleaning/website injection only rewrite strict
-  JSON-object / text-html payloads — everything else passes through
-  byte-for-byte with its original content-type.
+  as raw text). Chunked bodies are decoded and `accept-encoding` is not
+  forwarded, so captured bodies are never corrupted.
