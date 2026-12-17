@@ -262,9 +262,12 @@ function captureReq(handle, method, urlPath, headers, bodyBuf, timeoutMs) {
 // Sites dropped at the user's request: XPTV 配置页面/📺直播源 and catpaw
 // 视频示例/Web视频示例/Cookie管家 (douer's 通用配置 already covers
 // QR cookie login). ONE一个 and the other 19 XPTV sites stay.
+// aiassistant: the 🧹 AI助手 site entry is redundant now that the
+// CatPawPlay /homepage has an AI助手 button opening /merged/ai-settings;
+// the settings page and title-cleaning interception stay in the merge layer.
 const DROP_SITE_KEYS = new Set([
     'nodejs_qrcode', 'nodejs_demo', 'nodejs_demo_web', 'nodejs_cookiebutler',
-    'nodejs_liveSource',
+    'nodejs_liveSource', 'aiassistant', 'nodejs_aiassistant',
 ]);
 
 function mergeConfigJson(douerCfg, xptvCfg, catpawCfg, extraFilter) {
