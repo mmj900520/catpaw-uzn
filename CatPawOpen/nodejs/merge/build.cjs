@@ -15,6 +15,12 @@
  *   cp <lmentor>/dist/index.js        merge/vendor/lmentor-index.js
  *   cp <lmentor>/dist/index.config.js merge/vendor/lmentor-config.js
  *
+ * The emitted index.js is a small loader around the gzip+base64 merged
+ * bundle (decompressed with zlib at start): the raw bundle exceeds the
+ * GitHub connector's push size limit. vendor/lmentor-index.js is likewise
+ * stored in the repo as lmentor-index.js.gz.b64 and decoded here when the
+ * raw file is absent.
+ *
  * Each vendor config is also embedded into index.js: sub-bundles are
  * started with their own config because their keys overlap with different
  * values. The emitted index.config.js is the key union (XPTV wins, then
@@ -24,6 +30,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const crypto = require('crypto');
+const zlib = require('zlib');
 
 const mergeDir = __dirname;
 const repoRoot = path.resolve(mergeDir, '..', '..', '..');
@@ -108,7 +115,12 @@ function main() {
     const template = fs.readFileSync(path.join(mergeDir, 'merged-entry.js'), 'utf8');
     const catpawCode = fs.readFileSync(path.join(vendorDir, 'catpaw-index.js'), 'utf8');
     const xptvCode = fs.readFileSync(path.join(vendorDir, 'xptv-index.js'), 'utf8');
-    const lmentorCode = fs.readFileSync(path.join(vendorDir, 'lmentor-index.js'), 'utf8');
+    const lmentorRawPath = path.join(vendorDir, 'lmentor-index.js');
+    const lmentorCode = fs.existsSync(lmentorRawPath)
+        ? fs.readFileSync(lmentorRawPath, 'utf8')
+        : zlib.gunzipSync(Buffer.from(
+              fs.readFileSync(path.join(vendorDir, 'lmentor-index.js.gz.b64'), 'utf8'), 'base64'
+          )).toString('utf8');
     for (const ph of ['/*__CATPAW_BUNDLE__*/', '/*__XPTV_BUNDLE__*/', '/*__LMENTOR_BUNDLE__*/',
                       '/*__CATPAW_CONFIG__*/', '/*__XPTV_CONFIG__*/', '/*__LMENTOR_CONFIG__*/']) {
         if (!template.includes(ph)) throw new Error('merged-entry.js placeholder missing: ' + ph);
@@ -132,8 +144,19 @@ function main() {
         'exports.default = ' + JSON.stringify(mergedCfg, null, 2) + ';\n';
 
     fs.mkdirSync(outDir, { recursive: true });
+    const packed = zlib.gzipSync(Buffer.from(indexJs, 'utf8'), { level: 9 }).toString('base64');
+    const loader =
+        "'use strict';\n" +
+        '/* Merged CatPaw package (XPTV + catpaw-uzn/ONE + lmentor + title cleaning).\n' +
+        '   Bundle is gzip+base64 packed to stay under push size limits;\n' +
+        '   see CatPawOpen/nodejs/merge/ in the repository for sources. */\n' +
+        "const zlib = require('zlib');\n" +
+        "const code = zlib.gunzipSync(Buffer.from(PACKED, 'base64')).toString('utf8');\n" +
+        "new Function('module', 'exports', 'require', '__filename', '__dirname', code)" +
+        '(module, exports, require, __filename, __dirname);\n';
+    const loaderJs = loader.replace('PACKED', () => JSON.stringify(packed));
     const files = [
-        { name: 'index.js', data: Buffer.from(indexJs, 'utf8') },
+        { name: 'index.js', data: Buffer.from(loaderJs, 'utf8') },
         { name: 'index.config.js', data: Buffer.from(configJs, 'utf8') },
     ];
     files.push({ name: 'index.js.md5', data: Buffer.from(md5(files[0].data), 'utf8') });

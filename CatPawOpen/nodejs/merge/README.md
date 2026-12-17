@@ -59,3 +59,9 @@ is built in; without a key only local rules run. AI calls are batched per
 response, cached in memory, time out at 2.5s, and any failure falls back
 to the local result. Settings persist as `titleclean.json` in the base
 `NODE_PATH` directory.
+
+The emitted `index.js` is a small loader around the gzip+base64 merged
+bundle (zlib-decompressed at start) because the raw 13.7MB bundle exceeds
+the GitHub connector's push size limit; `vendor/lmentor-index.js` is
+stored in the repo as `lmentor-index.js.gz.b64` for the same reason and
+decoded by `build.cjs` when the raw file is absent.
