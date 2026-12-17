@@ -110,19 +110,15 @@ function main() {
     const douerCode = zlib.gunzipSync(Buffer.from(
         fs.readFileSync(path.join(vendorDir, 'douer-index.js.gz.b64'), 'utf8').trim(), 'base64'
     )).toString('utf8');
-    // Douer new version: source-repository sites pre-install archive
-    // (custom-spiders/*.js as gzipped JSON filename->base64, then base64),
-    // seeded once at first start.
-    const douerSeedB64 = fs.readFileSync(
-        path.join(vendorDir, 'douer-custom-spiders.json.gz.b64'), 'utf8').trim();
-    for (const ph of ['/*__DOUER_BUNDLE__*/', '/*__CATPAW_BUNDLE__*/', '/*__XPTV_BUNDLE__*/', '/*__DOUER_SEED_B64__*/']) {
+    // Douer new version seed archive (vendor/douer-custom-spiders.json.gz.b64)
+    // is fetched once at first start, not embedded (push size limits).
+    for (const ph of ['/*__DOUER_BUNDLE__*/', '/*__CATPAW_BUNDLE__*/', '/*__XPTV_BUNDLE__*/']) {
         if (!template.includes(ph)) throw new Error('merged-entry.js placeholder missing: ' + ph);
     }
     const bundleJs = template
         .replace('/*__DOUER_BUNDLE__*/', () => douerCode)
         .replace('/*__CATPAW_BUNDLE__*/', () => catpawCode)
-        .replace('/*__XPTV_BUNDLE__*/', () => xptvCode)
-        .replace("/*__DOUER_SEED_B64__*/ ''", () => JSON.stringify(douerSeedB64));
+        .replace('/*__XPTV_BUNDLE__*/', () => xptvCode);
     const packed = zlib.gzipSync(Buffer.from(bundleJs, 'utf8'), { level: 9 }).toString('base64');
     const indexJs =
         "'use strict';\n" +

@@ -275,11 +275,16 @@ const DROP_SITE_KEYS = new Set([
 // default; its ~60 sites are opt-in installs from the source repository
 // (local JS files under <data>/douer/custom-spiders, loaded at start).
 // The merge layer pre-installs all of them on first start (seed archive
-// embedded by build.cjs) plus the old defaults Apple Music webpage and
-// the default Alist library, so the merged list stays complete as before.
-// A marker file records the one-time seeding: later user uninstalls /
-// deletions in 通用配置 are respected and never re-seeded.
-const DOUER_SEED_B64 = /*__DOUER_SEED_B64__*/ '';
+// fetched once from this repo's vendor copy, raw + gh-proxy mirror; it is
+// too large to embed without exceeding push limits) plus the old defaults
+// Apple Music webpage and the default Alist library, so the merged list
+// stays complete as before. A marker file records the one-time seeding:
+// later user uninstalls / deletions in 通用配置 are respected and never
+// re-seeded. If the fetch fails, seeding retries on the next start.
+const DOUER_SEED_URLS = [
+    'https://raw.githubusercontent.com/mmj900520/catpaw-uzn/refs/heads/main/CatPawOpen/nodejs/merge/vendor/douer-custom-spiders.json.gz.b64',
+    'https://gh-proxy.com/https://raw.githubusercontent.com/mmj900520/catpaw-uzn/refs/heads/main/CatPawOpen/nodejs/merge/vendor/douer-custom-spiders.json.gz.b64',
+];
 const DOUER_SEED_MARKER = '.merged-douer-seeded-v1';
 
 // Old douer layout: site order + 「荐/设/盘/直/推」name prefixes, kept at
@@ -1014,37 +1019,80 @@ async function learnSegments() {
     }
 }
 
-// One-time pre-install of douer's source-repository sites: extract the
-// embedded custom-spiders archive into <data>/douer/custom-spiders before
+// One-time pre-install of douer's source-repository sites: fetch the
+// seed archive and extract it into <data>/douer/custom-spiders before
 // the douer sub-bundle starts (it loads local JS sites at startup).
 // Existing files are never overwritten. Returns true when seeding ran
 // this start (marker was absent), so Apple Music / Alist defaults are
 // seeded exactly once too and later user deletions stick.
-function seedDouerCustomSpiders(baseNodePath) {
+function fetchText(urlStr, redirects) {
+    return new Promise((resolve, reject) => {
+        let u;
+        try { u = new URL(urlStr); } catch (e) { reject(e); return; }
+        const lib = u.protocol === 'http:' ? http : https;
+        const req = lib.get({
+            hostname: u.hostname,
+            port: u.port || (u.protocol === 'http:' ? 80 : 443),
+            path: u.pathname + u.search,
+            headers: { 'user-agent': 'CatPaw-merged-seed' },
+            timeout: 30000,
+        }, (resp) => {
+            if (resp.statusCode >= 300 && resp.statusCode < 400 && resp.headers.location
+                && (redirects || 0) < 5) {
+                resp.resume();
+                resolve(fetchText(new URL(resp.headers.location, u).toString(), (redirects || 0) + 1));
+                return;
+            }
+            const chunks = [];
+            resp.on('data', (c) => chunks.push(c));
+            resp.on('end', () => {
+                if (resp.statusCode < 200 || resp.statusCode >= 300) {
+                    reject(new Error('HTTP ' + resp.statusCode));
+                    return;
+                }
+                resolve(Buffer.concat(chunks).toString('utf8'));
+            });
+        });
+        req.on('timeout', () => req.destroy(new Error('fetch timeout')));
+        req.on('error', reject);
+    });
+}
+
+async function seedDouerCustomSpiders(baseNodePath) {
     const douerDir = path.join(baseNodePath, 'douer');
     const marker = path.join(douerDir, DOUER_SEED_MARKER);
     try {
         if (fs.existsSync(marker)) return false;
-        if (!DOUER_SEED_B64) return false;
-        // Seed archive: gzipped JSON {filename: base64} (tar mangles the
+        let seedB64 = null;
+        let lastErr = null;
+        for (const url of DOUER_SEED_URLS) {
+            try {
+                const text = (await fetchText(url)).trim();
+                if (text.length > 100000) { seedB64 = text; break; }
+                lastErr = new Error('seed too small: ' + text.length);
+            } catch (e) { lastErr = e; }
+        }
+        if (!seedB64) throw lastErr || new Error('seed fetch failed');
+        // Seed archive: gzipped JSON {filename: source} (tar mangles the
         // Chinese filenames, so a plain JSON map is used instead).
         const files = JSON.parse(zlib.gunzipSync(
-            Buffer.from(DOUER_SEED_B64, 'base64')).toString('utf8'));
+            Buffer.from(seedB64, 'base64')).toString('utf8'));
         const destDir = path.join(douerDir, 'custom-spiders');
         fs.mkdirSync(destDir, { recursive: true });
         let count = 0;
-        for (const [name, b64] of Object.entries(files)) {
+        for (const [name, source] of Object.entries(files)) {
             const base = path.basename(name);
-            if (!base || !base.endsWith('.js')) continue;
+            if (!base || !base.endsWith('.js') || typeof source !== 'string') continue;
             const dest = path.join(destDir, base);
-            if (!fs.existsSync(dest)) fs.writeFileSync(dest, Buffer.from(b64, 'base64'));
+            if (!fs.existsSync(dest)) fs.writeFileSync(dest, source, 'utf8');
             count++;
         }
+        if (count < 50) throw new Error('seed incomplete: ' + count);
         fs.writeFileSync(marker, JSON.stringify({ seededAt: new Date().toISOString(), files: count }));
         console.log('[merged] douer custom-spiders seeded:', count);
         return true;
     } catch (e) {
-        console.error('[merged] douer seed failed:', e && e.message);
+        console.error('[merged] douer seed failed (retry next start):', e && e.message);
         return false;
     }
 }
@@ -1121,7 +1169,7 @@ async function start(config) {
     // Sub-bundles must not bind the dev port (their servers are fake anyway,
     // but keep their listen options at port 0).
     delete process.env.DEV_HTTP_PORT;
-    const douerSeeded = seedDouerCustomSpiders(baseNodePath);
+    const douerSeeded = await seedDouerCustomSpiders(baseNodePath);
     try {
         await startSub('douer', config, baseNodePath);
         if (douerSeeded) await seedDouerDefaults();
