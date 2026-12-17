@@ -1,6 +1,6 @@
 'use strict';
 /*
- * Build the merged CatPaw package (XPTV + catpaw-uzn/ONE) into merge/out/.
+ * Build the merged CatPaw package (XPTV + catpaw-uzn/ONE + lmentor) into merge/out/.
  *
  *   node merge/build.cjs            -> merge/out/{index.js,index.config.js,*.md5,dist.zip}
  *   node merge/build.cjs --install  -> also copy to repo root dist/ and dist.zip
@@ -12,6 +12,13 @@
  *   cp <repo>/dist/index.config.js merge/vendor/catpaw-config.js
  *   cp <XPTV>/dist/index.js        merge/vendor/xptv-index.js
  *   cp <XPTV>/dist/index.config.js merge/vendor/xptv-config.js
+ *   cp <lmentor>/dist/index.js        merge/vendor/lmentor-index.js
+ *   cp <lmentor>/dist/index.config.js merge/vendor/lmentor-config.js
+ *
+ * Each vendor config is also embedded into index.js: sub-bundles are
+ * started with their own config because their keys overlap with different
+ * values. The emitted index.config.js is the key union (XPTV wins, then
+ * lmentor, then catpaw) and only serves as host-side fallback.
  */
 const fs = require('fs');
 const path = require('path');
@@ -101,18 +108,24 @@ function main() {
     const template = fs.readFileSync(path.join(mergeDir, 'merged-entry.js'), 'utf8');
     const catpawCode = fs.readFileSync(path.join(vendorDir, 'catpaw-index.js'), 'utf8');
     const xptvCode = fs.readFileSync(path.join(vendorDir, 'xptv-index.js'), 'utf8');
-    if (!template.includes('/*__CATPAW_BUNDLE__*/') || !template.includes('/*__XPTV_BUNDLE__*/')) {
-        throw new Error('merged-entry.js placeholders missing');
+    const lmentorCode = fs.readFileSync(path.join(vendorDir, 'lmentor-index.js'), 'utf8');
+    for (const ph of ['/*__CATPAW_BUNDLE__*/', '/*__XPTV_BUNDLE__*/', '/*__LMENTOR_BUNDLE__*/',
+                      '/*__CATPAW_CONFIG__*/', '/*__XPTV_CONFIG__*/', '/*__LMENTOR_CONFIG__*/']) {
+        if (!template.includes(ph)) throw new Error('merged-entry.js placeholder missing: ' + ph);
     }
-    const indexJs = template
-        .replace('/*__CATPAW_BUNDLE__*/', () => catpawCode)
-        .replace('/*__XPTV_BUNDLE__*/', () => xptvCode);
-
     const catpawCfg = loadConfig(path.join(vendorDir, 'catpaw-config.js'));
     const xptvCfg = loadConfig(path.join(vendorDir, 'xptv-config.js'));
-    const mergedCfg = Object.assign({}, xptvCfg, catpawCfg, { color: xptvCfg.color || catpawCfg.color });
-    // XPTV keys win on conflict (only color overlaps today and both are equal)
-    for (const k of Object.keys(xptvCfg)) mergedCfg[k] = xptvCfg[k];
+    const lmentorCfg = loadConfig(path.join(vendorDir, 'lmentor-config.js'));
+    const indexJs = template
+        .replace('/*__CATPAW_BUNDLE__*/', () => catpawCode)
+        .replace('/*__XPTV_BUNDLE__*/', () => xptvCode)
+        .replace('/*__LMENTOR_BUNDLE__*/', () => lmentorCode)
+        .replace('/*__CATPAW_CONFIG__*/ null', () => JSON.stringify(catpawCfg))
+        .replace('/*__XPTV_CONFIG__*/ null', () => JSON.stringify(xptvCfg))
+        .replace('/*__LMENTOR_CONFIG__*/ null', () => JSON.stringify(lmentorCfg));
+
+    // key union for the emitted index.config.js; XPTV wins, then lmentor
+    const mergedCfg = Object.assign({}, catpawCfg, lmentorCfg, xptvCfg);
     const configJs =
         "'use strict';\n" +
         'Object.defineProperty(exports, "__esModule", { value: true });\n' +
