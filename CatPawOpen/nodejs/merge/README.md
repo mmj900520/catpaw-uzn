@@ -3,14 +3,16 @@
 One `index.js` containing three finished bundles, so the CatPaw client only
 needs a single `index.js.md5` address. The douer package is the main one:
 its site order and layout come first in `/config`, then the XPTV sites,
-then ONE一个 (62 + 19 + 1 = 82 video sites; XPTV
+then ONE一个 (63 + 19 + 1 = 83 video sites; XPTV
 配置页面/📺直播源 and catpaw 视频示例/Web视频示例/Cookie管家 are dropped
 in mergeConfigJson because douer's 通用配置 already covers QR cookie login).
 
 ## Layout
 
 - `vendor/douer-index.js.gz.b64`, `vendor/douer-config.js` — douer dist
-  bundle (stored gzip+base64, 9 MB raw) and its config.
+  bundle (woleigedouer/CatPawOpen, stored gzip+base64) and its config.
+- `vendor/douer-custom-spiders.json.gz.b64` — pre-install archive of
+  douer's 60 source-repository sites (see below).
 - `vendor/xptv-index.js`, `vendor/xptv-config.js` — fangkuia/XPTV dist.
 - `vendor/catpaw-index.js`, `vendor/catpaw-config.js` — catpaw-uzn dist
   bundle (ONE spider; demo/demo_web/Cookie管家 sites dropped) and its config.
@@ -75,3 +77,20 @@ danmu/homepage/search-suggest URLs are correct.
   content-type made the client reject category JSON and render /website
   as raw text). Chunked bodies are decoded and `accept-encoding` is not
   forwarded, so captured bodies are never corrupted.
+
+## Douer new version (source-repository model)
+
+Upstream douer now ships only the 配置 site by default; its ~60 sites are
+opt-in installs from the source repository (local JS files under
+`<data>/douer/custom-spiders/`, loaded at startup), and the Apple Music
+webpage / default Alist library defaults were dropped. The merge layer
+pre-installs everything once on first start (seed archive extracted before
+the douer sub-bundle starts; Apple Music + Alist defaults filled via
+douer's own settings APIs only when empty), guarded by the marker file
+`<data>/douer/.merged-douer-seeded-v1` so later user uninstalls/deletions
+in 通用配置 are respected. Site names/order are restored to the old
+layout (「荐/设/盘/直/推」prefixes, 蒙太奇/粉猪 in the 「直」group,
+「采」电影天堂 removed upstream) in `layoutDouerSites`. XPTV + ONE appear
+in the same 通用配置 站源管理 toggle list as douer sites via
+`/full-config`. `/website` baseline is now the new douer page
+(450,658 bytes locally), still served untouched.

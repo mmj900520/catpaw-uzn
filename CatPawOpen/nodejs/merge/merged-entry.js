@@ -34,6 +34,7 @@ const http = require('http');
 const net = require('net');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 const { EventEmitter } = require('events');
 const { Writable } = require('stream');
 
@@ -270,12 +271,110 @@ const DROP_SITE_KEYS = new Set([
     'nodejs_liveSource', 'aiassistant', 'nodejs_aiassistant',
 ]);
 
+// Douer (woleigedouer/CatPawOpen) new version ships only the 配置 site by
+// default; its ~60 sites are opt-in installs from the source repository
+// (local JS files under <data>/douer/custom-spiders, loaded at start).
+// The merge layer pre-installs all of them on first start (seed archive
+// embedded by build.cjs) plus the old defaults Apple Music webpage and
+// the default Alist library, so the merged list stays complete as before.
+// A marker file records the one-time seeding: later user uninstalls /
+// deletions in 通用配置 are respected and never re-seeded.
+const DOUER_SEED_B64 = /*__DOUER_SEED_B64__*/ '';
+const DOUER_SEED_MARKER = '.merged-douer-seeded-v1';
+
+// Old douer layout: site order + 「荐/设/盘/直/推」name prefixes, kept at
+// the user's request. New sites 蒙太奇/粉猪 slot into the 「直」group after
+// 大师兄; 「采」电影天堂 was removed upstream and is gone.
+const DOUER_LAYOUT = [
+    ['nodejs_douban', '「荐」豆瓣'],
+    ['nodejs_baseset', '「设」配置'],
+    ['nodejs_wanou', '「盘」玩偶'],
+    ['nodejs_muou', '「盘」木偶'],
+    ['nodejs_labi', '「盘」蜡笔'],
+    ['nodejs_shandian', '「盘」闪电'],
+    ['nodejs_duoduo', '「盘」多多'],
+    ['nodejs_ouge', '「盘」欧歌'],
+    ['nodejs_huajuan', '「盘」花卷'],
+    ['nodejs_huban', '「盘」虎斑'],
+    ['nodejs_xiaoban', '「盘」小斑'],
+    ['nodejs_woniu', '「盘」蜗牛'],
+    ['nodejs_libvio', '「盘」立播'],
+    ['nodejs_4kzn', '「盘」指南'],
+    ['nodejs_guanying', '「盘」观影'],
+    ['nodejs_rrdyw', '「盘」人人'],
+    ['nodejs_jjsou', '「盘」JJ搜'],
+    ['nodejs_tgchannel', '「盘」TG搜'],
+    ['nodejs_tgsou', '「盘」TG搜²'],
+    ['nodejs_pomo', '「盘」Pomo'],
+    ['nodejs_jutoushe', '「盘」剧透社'],
+    ['nodejs_quanpansou', '「盘」全盘搜'],
+    ['nodejs_pansou', '「盘」PanSou'],
+    ['nodejs_123ypzysq', '「盘」123社区'],
+    ['nodejs_miniyingshi', '「盘」迷你影视'],
+    ['nodejs_cloudseekr', '「盘」CLOUDSEEK'],
+    ['nodejs_fenxiang', '「盘」分享'],
+    ['nodejs_mycloud', '「盘」我的'],
+    ['nodejs_doubi', '「直」豆哔'],
+    ['nodejs_guazi', '「直」瓜子'],
+    ['nodejs_juzhi', '「直」橘汁'],
+    ['nodejs_xiaopingguo', '「直」苹果'],
+    ['nodejs_gulu', '「直」咕噜'],
+    ['nodejs_jinpai', '「直」金牌'],
+    ['nodejs_czzy', '「直」厂长'],
+    ['nodejs_jianpian', '「直」荐片'],
+    ['nodejs_yingtan', '「直」影探'],
+    ['nodejs_xingya', '「直」星芽'],
+    ['nodejs_xifannext', '「直」稀饭'],
+    ['nodejs_hongguo', '「直」红果'],
+    ['nodejs_hanju', '「直」韩剧'],
+    ['nodejs_zhuiju', '「直」追剧'],
+    ['nodejs_mino', '「直」MiNO'],
+    ['nodejs_anich', '「直」AniCh'],
+    ['nodejs_juxiafan', '「直」剧下饭'],
+    ['nodejs_dbku', '「直」独播库'],
+    ['nodejs_dashixiong', '「直」大师兄'],
+    ['nodejs_mengtaiqi', '「直」蒙太奇'],
+    ['nodejs_fenzhu', '「直」粉猪'],
+    ['nodejs_hanxiaoquan', '「直」韩小圈'],
+    ['nodejs_girigiri', '「直」爱动漫'],
+    ['nodejs_ciyuancheng', '「直」次元城'],
+    ['nodejs_jiong', '「直」囧次元'],
+    ['nodejs_dmbus', '「直」动漫巴士'],
+    ['nodejs_akianime', '「直」AkiAnime'],
+    ['nodejs_dmghg', '「直」动漫共和国'],
+    ['nodejs_tgfilebot', '「直」TGFileBot'],
+    ['nodejs_tgvideo', '「直」TG视频'],
+    ['nodejs_kafei', '「直」咖啡'],
+    ['nodejs_live2vod', '「直」直播'],
+    ['nodejs_alist_alist_default', '「直」亿苯正经的Alist库'],
+    ['nodejs_push', '「推」推送'],
+    ['nodejs_webpage_a7561d5155708bcf1c60d83a', 'Apple Music'],
+];
+const DOUER_ORDER = new Map(DOUER_LAYOUT.map(([k], i) => [k, i]));
+const DOUER_NAMES = new Map(DOUER_LAYOUT);
+
+function layoutDouerSites(sites) {
+    // Rename to the prefixed display names and restore the old order.
+    // Unknown (user-added) douer sites keep their relative order after the
+    // known layout, still ahead of XPTV/ONE.
+    return sites
+        .map((site, i) => {
+            const copy = Object.assign({}, site);
+            if (DOUER_NAMES.has(copy.key)) copy.name = DOUER_NAMES.get(copy.key);
+            const rank = DOUER_ORDER.has(copy.key) ? DOUER_ORDER.get(copy.key) : 1000 + i;
+            return { copy, rank, i };
+        })
+        .sort((a, b) => (a.rank - b.rank) || (a.i - b.i))
+        .map((x) => x.copy);
+}
+
 function mergeConfigJson(douerCfg, xptvCfg, catpawCfg, extraFilter) {
     // douer is the main package: its top-level layout (video extras, color)
     // and site order come first; XPTV then catpaw sites are appended.
     const out = Object.assign({}, douerCfg);
     for (const section of ['video', 'read', 'comic', 'music', 'pan']) {
-        const dSites = (douerCfg[section] && douerCfg[section].sites) || [];
+        let dSites = (douerCfg[section] && douerCfg[section].sites) || [];
+        if (section === 'video') dSites = layoutDouerSites(dSites);
         const xSites = (xptvCfg[section] && xptvCfg[section].sites) || [];
         const cSites = (catpawCfg[section] && catpawCfg[section].sites) || [];
         const usedKeys = new Set();
@@ -915,6 +1014,72 @@ async function learnSegments() {
     }
 }
 
+// One-time pre-install of douer's source-repository sites: extract the
+// embedded custom-spiders archive into <data>/douer/custom-spiders before
+// the douer sub-bundle starts (it loads local JS sites at startup).
+// Existing files are never overwritten. Returns true when seeding ran
+// this start (marker was absent), so Apple Music / Alist defaults are
+// seeded exactly once too and later user deletions stick.
+function seedDouerCustomSpiders(baseNodePath) {
+    const douerDir = path.join(baseNodePath, 'douer');
+    const marker = path.join(douerDir, DOUER_SEED_MARKER);
+    try {
+        if (fs.existsSync(marker)) return false;
+        if (!DOUER_SEED_B64) return false;
+        // Seed archive: gzipped JSON {filename: base64} (tar mangles the
+        // Chinese filenames, so a plain JSON map is used instead).
+        const files = JSON.parse(zlib.gunzipSync(
+            Buffer.from(DOUER_SEED_B64, 'base64')).toString('utf8'));
+        const destDir = path.join(douerDir, 'custom-spiders');
+        fs.mkdirSync(destDir, { recursive: true });
+        let count = 0;
+        for (const [name, b64] of Object.entries(files)) {
+            const base = path.basename(name);
+            if (!base || !base.endsWith('.js')) continue;
+            const dest = path.join(destDir, base);
+            if (!fs.existsSync(dest)) fs.writeFileSync(dest, Buffer.from(b64, 'base64'));
+            count++;
+        }
+        fs.writeFileSync(marker, JSON.stringify({ seededAt: new Date().toISOString(), files: count }));
+        console.log('[merged] douer custom-spiders seeded:', count);
+        return true;
+    } catch (e) {
+        console.error('[merged] douer seed failed:', e && e.message);
+        return false;
+    }
+}
+
+// Restore old douer defaults that the new version dropped: Apple Music
+// webpage (site + /homepage button) and the default Alist library.
+// Only fills empty settings, and only on the seeding start.
+async function seedDouerDefaults() {
+    try {
+        const r = await capture(subs.douer.handle, '/website/baseset/config');
+        const j = JSON.parse(r.body);
+        const pages = (j.data && j.data.webPages) || [];
+        if (!pages.length) {
+            await captureReq(subs.douer.handle, 'PUT', '/website/baseset/config',
+                { 'content-type': 'application/json' },
+                Buffer.from(JSON.stringify({ webPages: [{ name: 'Apple Music', url: 'https://am-4u2.pages.dev/' }] }), 'utf8'),
+                10000);
+        }
+    } catch (e) { console.error('[merged] Apple Music seed failed:', e && e.message); }
+    try {
+        const r = await capture(subs.douer.handle, '/website/alist-video/setting');
+        const j = JSON.parse(r.body);
+        const servers = (j.data && j.data.servers) || [];
+        if (!servers.length) {
+            await captureReq(subs.douer.handle, 'PUT', '/website/alist-video/setting',
+                { 'content-type': 'application/json' },
+                Buffer.from(JSON.stringify({ servers: [{
+                    id: 'alist_default', name: '亿苯正经的Alist库',
+                    server: 'https://pan.lm379.cn', username: '', password: '', token: '', otpCode: '',
+                }] }), 'utf8'),
+                10000);
+        }
+    } catch (e) { console.error('[merged] Alist seed failed:', e && e.message); }
+}
+
 async function start(config) {
     if (started) {
         try { await stop(); } catch (e) { /* ignore */ }
@@ -956,8 +1121,10 @@ async function start(config) {
     // Sub-bundles must not bind the dev port (their servers are fake anyway,
     // but keep their listen options at port 0).
     delete process.env.DEV_HTTP_PORT;
+    const douerSeeded = seedDouerCustomSpiders(baseNodePath);
     try {
         await startSub('douer', config, baseNodePath);
+        if (douerSeeded) await seedDouerDefaults();
         await startSub('xptv', config, baseNodePath);
         await startSub('catpaw', config, baseNodePath);
         await learnSegments();
