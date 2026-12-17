@@ -3,9 +3,9 @@
 One `index.js` containing three finished bundles, so the CatPaw client only
 needs a single `index.js.md5` address. The douer package is the main one:
 its site order and layout come first in `/config`, then the XPTV sites,
-then ONE一个 (62 + 20 + 1 = 83 video sites; XPTV 配置页面 and catpaw
-视频示例/Web视频示例/Cookie管家 are dropped in mergeConfigJson because
-douer's 通用配置 already covers QR cookie login).
+then ONE一个 and 🧹 AI助手 (62 + 19 + 1 + 1 = 83 video sites; XPTV
+配置页面/📺直播源 and catpaw 视频示例/Web视频示例/Cookie管家 are dropped
+in mergeConfigJson because douer's 通用配置 already covers QR cookie login).
 
 ## Layout
 
@@ -18,8 +18,13 @@ douer's 通用配置 already covers QR cookie login).
   a fake `catServerFactory` (captures each fastify handler, binds no port),
   learns which sub-bundle owns each `/spider/<seg>/` prefix from their
   `/config` site lists, then serves one real server dispatching `/config`
-  (merged JSON, douer first), spider prefixes by owner, `/website` and
-  `/website/*` exclusively to douer's 通用配置 page, `/homepage`,
+  (merged JSON, douer first), `/full-config` (merged unfiltered list for
+  douer's 通用配置 站源管理 table, which reads it — routing it to XPTV hid
+  douer's 62 sites from settings), spider prefixes by owner (unknown
+  segments go to douer: sites added in 通用配置 after startup), `/website`
+  (douer's 通用配置 page with injected swipe-left-to-delete on 站源管理 rows
+  plus 🧹 AI助手 / 恢复已删站源 floating buttons) and `/website/*`
+  exclusively to douer, `/homepage`,
   `/homepage/*` (CatPawPlay 首页, incl. POST `/homepage/open`) and
   `/search-suggest` to douer (its `/config` homePageUrl /
   searchSuggestionUrl; neither XPTV nor catpaw registers them), `/web` and
@@ -52,3 +57,20 @@ douer's baseset spider built the 通用配置 webview URL as
 `http://127.0.0.1:0/website` and the page opened blank. The mock Host header
 used for internal `/config` captures also carries the real port so
 danmu/homepage/search-suggest URLs are correct.
+
+## Merge-layer extras (/merged/*, 🧹 AI助手)
+
+- Title cleaning: category/search/detail spider responses are proxied and
+  `vod_name`/`vod_remarks`/episode names cleaned. Local rules on by
+  default (ad phrases, URLs, promo brackets, quality/version tags); AI
+  cleaning optional with the user's own OpenAI-compatible endpoint/model/Key
+  (default Zhipu `glm-4-flash`, no Key built in), batched + cached + 2.5 s
+  timeout, any failure falls back to local rules. Settings at
+  `/merged/ai-settings`, also via the 🧹 AI助手 site (last in the list) or
+  the floating button on 通用配置. Settings persist in `titleclean.json`
+  under the host data dir; the Key is never echoed back.
+- Swipe-delete: deleting a site in 通用配置 站源管理 stores its key in
+  `deleted-sites.json`; `/config` and `/full-config` filter it out.
+  恢复已删站源 floating button restores all. Enable toggles saved by
+  douer's settings (`/website/sites/list`) are honoured for all packages.
+- douer subscription routes `/t4`, `/uz`, `/index.js.md5` dispatch to douer.
