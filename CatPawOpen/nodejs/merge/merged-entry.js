@@ -827,6 +827,8 @@ async function handleSpiderClean(req, res, owner, action) {
 // POST /homepage/open and all of /website) is forwarded untouched.
 const HOMEPAGE_AI_BUTTON = '<button class="btn" style="background:#16a34a" '
     + 'onclick="location.href=\'/merged/ai-settings\'">🧹 AI助手</button>';
+const HOMEPAGE_COOKIE_BUTTON = '<button class="btn" style="background:#2563eb" '
+    + 'onclick="location.href=\'/merged/cookie-backup\'">🔐 Cookie备份</button>';
 async function handleHomepage(req, res) {
     let captured;
     try {
@@ -848,6 +850,7 @@ async function handleHomepage(req, res) {
         if (i >= 0) {
             const at = i + anchor.length;
             const html = captured.body.slice(0, at) + '\n  ' + HOMEPAGE_AI_BUTTON
+                + '\n  ' + HOMEPAGE_COOKIE_BUTTON
                 + captured.body.slice(at);
             outBuf = Buffer.from(html, 'utf8');
         }
@@ -857,9 +860,286 @@ async function handleHomepage(req, res) {
     res.end(outBuf);
 }
 
+// ---------- Cookie 备份/导入 (merge-layer equivalent of cross-subscription
+// cookie sharing; does not touch the client's VIP feature) ----------
+// Douer stores pan cookies/tokens in its in-memory JsonDB
+// (<data>/douer/default.db.json); external file edits are overwritten, so
+// export reads and import writes go through douer's own /website APIs.
+// The backup file is encrypted with a user-set password (scrypt +
+// AES-256-GCM); the password is never stored. Cookie values are never
+// logged and never leave the device except inside the encrypted file
+// the user downloads/copies themselves.
+const COOKIE_PLATFORMS = [
+    { id: 'quark', name: '夸克', path: '/website/quark/cookie', kind: 'string' },
+    { id: 'uc', name: 'UC', path: '/website/uc/cookie', kind: 'string' },
+    { id: 'baidu', name: '百度', path: '/website/baidu/cookie', kind: 'string' },
+    { id: 'y115', name: '115', path: '/website/115/cookie', kind: 'string' },
+    { id: 'ali', name: '阿里', path: '/website/ali/token', kind: 'string' },
+    { id: 'uctv', name: 'UT', path: '/website/uc-tv/token', kind: 'string' },
+    { id: 'guangya', name: '光鸭', path: '/website/guangyapan/token', kind: 'string' },
+    { id: 'pan123', name: '123', path: '/website/pan123/account', kind: 'account',
+      fields: ['username', 'password', 'useDirectDownload', 'accessToken', 'refreshToken'] },
+    { id: 'tianyi', name: '天翼', path: '/website/tianyi/account', kind: 'account',
+      fields: ['username', 'password'] },
+    { id: 'xunlei', name: '迅雷', path: '/website/xunlei/account', kind: 'account',
+      fields: ['username', 'password'] },
+    { id: 'yidong', name: '移动', path: '/website/yidong/authorization', kind: 'account',
+      fields: ['authorization', 'phone'] },
+];
+
+async function readCookiePlatform(p) {
+    const r = await capture(subs.douer.handle, p.path, 10000);
+    const j = JSON.parse(r.body);
+    if (!j || j.code !== 0) throw new Error(p.name + ' 读取失败');
+    if (p.kind === 'string') return typeof j.data === 'string' ? j.data : '';
+    const out = {};
+    for (const f of p.fields) {
+        const v = j.data && j.data[f];
+        out[f] = f === 'useDirectDownload' ? !!v : (typeof v === 'string' ? v : '');
+    }
+    return out;
+}
+function cookiePlatformHas(p, value) {
+    if (p.kind === 'string') return !!(value && String(value).trim());
+    return p.fields.some((f) => f !== 'useDirectDownload'
+        && value && typeof value[f] === 'string' && value[f].trim());
+}
+async function writeCookiePlatform(p, value) {
+    const body = p.kind === 'string' ? { cookie: String(value || '') } : value;
+    const r = await captureReq(subs.douer.handle, 'PUT', p.path,
+        { 'content-type': 'application/json' },
+        Buffer.from(JSON.stringify(body), 'utf8'), 10000);
+    const j = JSON.parse(r.body);
+    if (!j || j.code !== 0) throw new Error(p.name + ' 写入失败');
+}
+async function readAllCookies() {
+    const out = {};
+    for (const p of COOKIE_PLATFORMS) {
+        try { out[p.id] = await readCookiePlatform(p); }
+        catch (e) { out[p.id] = p.kind === 'string' ? '' : {}; }
+    }
+    return out;
+}
+
+function encryptCookieBackup(plainObj, password) {
+    const salt = crypto.randomBytes(16);
+    const iv = crypto.randomBytes(12);
+    const key = crypto.scryptSync(password, salt, 32);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const data = Buffer.concat([
+        cipher.update(Buffer.from(JSON.stringify(plainObj), 'utf8')),
+        cipher.final(),
+    ]);
+    return JSON.stringify({
+        magic: 'merged-cookie-backup', version: 1,
+        kdf: 'scrypt', cipher: 'aes-256-gcm',
+        salt: salt.toString('base64'), iv: iv.toString('base64'),
+        tag: cipher.getAuthTag().toString('base64'),
+        data: data.toString('base64'),
+    }, null, 2);
+}
+function decryptCookieBackup(text, password) {
+    let env;
+    try { env = JSON.parse(String(text || '').trim()); }
+    catch (e) { throw new Error('备份文件格式不对'); }
+    if (!env || env.magic !== 'merged-cookie-backup' || env.version !== 1
+        || !env.salt || !env.iv || !env.tag || !env.data) {
+        throw new Error('不是有效的 Cookie 备份文件');
+    }
+    const key = crypto.scryptSync(password, Buffer.from(env.salt, 'base64'), 32);
+    const decipher = crypto.createDecipheriv(
+        'aes-256-gcm', key, Buffer.from(env.iv, 'base64'));
+    decipher.setAuthTag(Buffer.from(env.tag, 'base64'));
+    let plain;
+    try {
+        plain = Buffer.concat([
+            decipher.update(Buffer.from(env.data, 'base64')),
+            decipher.final(),
+        ]).toString('utf8');
+    } catch (e) {
+        throw new Error('密码错误或备份文件已损坏');
+    }
+    const obj = JSON.parse(plain);
+    if (!obj || typeof obj.platforms !== 'object' || !obj.platforms) {
+        throw new Error('备份内容不完整');
+    }
+    return obj;
+}
+
+const COOKIE_BACKUP_HTML = `<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cookie 备份 / 导入</title>
+<style>
+body{font-family:-apple-system,system-ui,sans-serif;margin:0;padding:16px;background:#f5f5f7;color:#111}
+.card{background:#fff;border-radius:14px;padding:16px;margin-bottom:14px}
+h2{margin:0 0 4px;font-size:19px} .sub{color:#666;font-size:13px;margin-bottom:8px}
+label{display:block;font-size:13px;color:#555;margin:12px 0 5px}
+input[type=password],textarea{width:100%;box-sizing:border-box;padding:11px;border:1px solid #ddd;border-radius:9px;font-size:15px;background:#fff}
+textarea{height:110px;font-size:12px}
+.row{display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid #eee}
+.row:last-child{border-bottom:none}
+.badge{font-size:12px;padding:3px 9px;border-radius:20px;background:#eee;color:#888}
+.badge.on{background:#e2f2e9;color:#1f6f5b}
+button{width:100%;padding:13px;border:none;border-radius:10px;font-size:16px;margin-top:10px}
+.primary{background:#1f6f5b;color:#fff}.ghost{background:#eee;color:#111}
+#msg{font-size:14px;margin-top:12px;white-space:pre-wrap}
+.warn{background:#fff4e5;border:1px solid #f0c98a;border-radius:10px;padding:11px;font-size:13px;line-height:1.6;color:#7a5410}
+.note{font-size:12px;color:#888;line-height:1.6}
+</style></head><body>
+<div class="card"><h2>🔐 Cookie 备份</h2><div class="sub">各网盘登录状态一览（只显示有无，不显示内容）</div>
+<div id="status">读取中…</div></div>
+<div class="card"><div class="warn">⚠️ 备份文件加密后仍等于你的登录凭证：密码别忘了，也不要把备份文件和密码一起发给任何人。</div>
+<label>备份密码（至少 6 位，自己设，导入时要用同一个）</label>
+<input type="password" id="password" placeholder="设置备份密码">
+<button class="primary" id="exportBtn">导出加密备份</button>
+<button class="ghost" id="copyBtn" style="display:none">复制备份文本</button>
+<textarea id="backupText" placeholder="导出的备份文本会显示在这里；导入时把备份文本粘贴到这里" style="margin-top:12px"></textarea>
+<button class="primary" id="importBtn">导入备份（覆盖当前登录状态）</button>
+<div id="msg"></div></div>
+<div class="card note">换订阅、换设备、清缓存后：打开本页，粘贴备份文本、输入密码、点导入，各网盘就不用重新扫码登录了。
+导入前会自动留一份当前状态的回滚副本在本机。TG、人人等靠登录流程维持的会话不在备份范围内。</div>
+<script>
+var $=function(id){return document.getElementById(id)};
+function msg(t){$('msg').textContent=t}
+function loadStatus(){
+fetch('/merged/cookie-backup/status').then(function(r){return r.json()}).then(function(j){
+var html='';
+(j.data||[]).forEach(function(p){
+html+='<div class="row"><div>'+p.name+'</div><span class="badge'+(p.has?' on':'')+'">'
++(p.has?'已保存':'未登录')+'</span></div>';
+});
+if(j.updatedAt)html+='<div class="note" style="margin-top:8px">配置文件更新时间：'+j.updatedAt+'</div>';
+$('status').innerHTML=html||'读取失败';
+}).catch(function(e){$('status').textContent='读取失败：'+e});
+}
+loadStatus();
+$('exportBtn').onclick=function(){
+var pw=$('password').value;
+if(pw.length<6){msg('密码至少 6 位');return}
+msg('导出中…');
+fetch('/merged/cookie-backup/export',{method:'POST',headers:{'content-type':'application/json'},
+body:JSON.stringify({password:pw})}).then(function(r){return r.json()}).then(function(j){
+if(j.code!==0){msg('导出失败：'+(j.message||''));return}
+$('backupText').value=j.data.content;
+$('copyBtn').style.display='block';
+try{
+var blob=new Blob([j.data.content],{type:'application/json'});
+var a=document.createElement('a');a.href=URL.createObjectURL(blob);
+a.download=j.data.filename;a.click();
+}catch(e){}
+msg('✅ 已导出 '+j.data.count+' 个平台的登录状态，文件已下载，文本也在上方框里。保存好文件和密码。');
+}).catch(function(e){msg('导出失败：'+e)});
+};
+$('copyBtn').onclick=function(){
+$('backupText').select();
+try{document.execCommand('copy');msg('✅ 已复制备份文本')}catch(e){msg('复制失败，请长按文本框手动复制')}
+};
+$('importBtn').onclick=function(){
+var pw=$('password').value;
+var text=$('backupText').value.trim();
+if(pw.length<6){msg('请输入备份时的密码');return}
+if(!text){msg('请先粘贴备份文本');return}
+if(!confirm('导入会覆盖当前各网盘登录状态，确定吗？'))return;
+msg('导入中…');
+fetch('/merged/cookie-backup/import',{method:'POST',headers:{'content-type':'application/json'},
+body:JSON.stringify({password:pw,content:text})}).then(function(r){return r.json()}).then(function(j){
+if(j.code!==0){msg('❌ 导入失败：'+(j.message||''));return}
+msg('✅ 导入完成：'+j.data.restored.join('、')+'。回 App 刷新源即可使用，不用重新扫码。');
+loadStatus();
+}).catch(function(e){msg('导入失败：'+e)});
+};
+</script></body></html>`;
+
+async function handleCookieBackup(req, res, pathname) {
+    if (pathname === '/merged/cookie-backup' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8',
+            'content-length': Buffer.byteLength(COOKIE_BACKUP_HTML) });
+        res.end(COOKIE_BACKUP_HTML);
+        return true;
+    }
+    if (pathname === '/merged/cookie-backup/status' && req.method === 'GET') {
+        const all = await readAllCookies();
+        let updatedAt = '';
+        try {
+            const st = fs.statSync(path.join(baseNodePathGlobal, 'douer', 'default.db.json'));
+            updatedAt = st.mtime.toISOString().replace('T', ' ').slice(0, 19);
+        } catch (e) { /* ignore */ }
+        sendJson(res, 200, { code: 0, updatedAt, data: COOKIE_PLATFORMS.map((p) => ({
+            id: p.id, name: p.name, has: cookiePlatformHas(p, all[p.id]),
+        })) });
+        return true;
+    }
+    if (pathname === '/merged/cookie-backup/export' && req.method === 'POST') {
+        let body = {};
+        try { body = JSON.parse((await readBody(req)).toString('utf8') || '{}'); } catch (e) { /* ignore */ }
+        const password = String(body.password || '');
+        if (password.length < 6) {
+            sendJson(res, 200, { code: 1, message: '密码至少 6 位' });
+            return true;
+        }
+        const all = await readAllCookies();
+        const platforms = {};
+        let count = 0;
+        for (const p of COOKIE_PLATFORMS) {
+            if (cookiePlatformHas(p, all[p.id])) { platforms[p.id] = all[p.id]; count++; }
+        }
+        if (!count) {
+            sendJson(res, 200, { code: 1, message: '当前没有任何已保存的登录状态，先去通用配置扫码登录' });
+            return true;
+        }
+        const content = encryptCookieBackup(
+            { createdAt: new Date().toISOString(), platforms }, password);
+        const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+        sendJson(res, 200, { code: 0, data: {
+            filename: 'cookie-backup-' + stamp + '.json', content, count,
+        } });
+        return true;
+    }
+    if (pathname === '/merged/cookie-backup/import' && req.method === 'POST') {
+        let body = {};
+        try { body = JSON.parse((await readBody(req)).toString('utf8') || '{}'); } catch (e) { /* ignore */ }
+        const password = String(body.password || '');
+        let backup;
+        try {
+            backup = decryptCookieBackup(body.content, password);
+        } catch (e) {
+            // Wrong password / corrupt file: nothing is written.
+            sendJson(res, 200, { code: 1, message: e.message });
+            return true;
+        }
+        // Rollback copy of the current state (same on-device trust level
+        // as douer's own db.json, which stores these values in plain).
+        try {
+            const current = await readAllCookies();
+            writeJsonFile('cookie-backup-rollback.json',
+                { createdAt: new Date().toISOString(), platforms: current });
+        } catch (e) { /* rollback is best-effort */ }
+        const restored = [];
+        const failed = [];
+        for (const p of COOKIE_PLATFORMS) {
+            if (!(p.id in backup.platforms)) continue;
+            try {
+                await writeCookiePlatform(p, backup.platforms[p.id]);
+                restored.push(p.name);
+            } catch (e) { failed.push(p.name); }
+        }
+        if (!restored.length) {
+            sendJson(res, 200, { code: 1, message: '备份里没有可导入的平台' });
+            return true;
+        }
+        sendJson(res, 200, { code: 0, data: { restored, failed } });
+        return true;
+    }
+    return false;
+}
+
 async function handleMerged(req, res, pathname) {
     if (pathname.startsWith('/merged/ai-settings')) {
         if (await handleAiSettings(req, res, pathname)) return;
+    }
+    if (pathname.startsWith('/merged/cookie-backup')) {
+        if (await handleCookieBackup(req, res, pathname)) return;
     }
     if (pathname === '/merged/deleted-sites' && req.method === 'GET') {
         sendJson(res, 200, { code: 0, data: [...deletedSiteKeys()] });
