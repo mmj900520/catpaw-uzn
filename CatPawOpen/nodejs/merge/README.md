@@ -89,8 +89,10 @@ this repo's vendor copy and extracted before the douer sub-bundle starts; Apple 
 douer's own settings APIs only when empty), guarded by the marker file
 `<data>/douer/.merged-douer-seeded-v1` so later user uninstalls/deletions
 in 通用配置 are respected. Site names/order are restored to the old
-layout (「荐/设/盘/直/推」prefixes, 蒙太奇/粉猪 in the 「直」group,
-「采」电影天堂 removed upstream) in `layoutDouerSites`. XPTV + ONE appear
+layout (「荐/设/盘/直/推」prefixes; 「采」电影天堂 removed upstream,
+蒙太奇/粉猪 dropped at the user's request 2026-12-18 — removed from the
+seed archive and filtered via DROP_SITE_KEYS so already-seeded devices
+lose them too; 81 sites total) in `layoutDouerSites`. XPTV + ONE appear
 in the same 通用配置 站源管理 toggle list as douer sites via
 `/full-config`. `/website` baseline is now the new douer page
 (450,658 bytes locally), still served untouched.

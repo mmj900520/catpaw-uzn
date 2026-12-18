@@ -295,9 +295,14 @@ function captureReq(handle, method, urlPath, headers, bodyBuf, timeoutMs) {
 // aiassistant: the 🧹 AI助手 site entry is redundant now that the
 // CatPawPlay /homepage has an AI助手 button opening /merged/ai-settings;
 // the settings page and title-cleaning interception stay in the merge layer.
+// mengtaiqi/fenzhu: dropped at the user's request (2026-12-18, upstream
+// interface unreachable from the device); filtering here also hides them
+// on devices where the seed already installed them, and the seed archive
+// no longer contains them.
 const DROP_SITE_KEYS = new Set([
     'nodejs_qrcode', 'nodejs_demo', 'nodejs_demo_web', 'nodejs_cookiebutler',
     'nodejs_liveSource', 'aiassistant', 'nodejs_aiassistant',
+    'nodejs_mengtaiqi', 'nodejs_fenzhu',
 ]);
 
 // Douer (woleigedouer/CatPawOpen) new version ships only the 配置 site by
@@ -317,8 +322,8 @@ const DOUER_SEED_URLS = [
 const DOUER_SEED_MARKER = '.merged-douer-seeded-v1';
 
 // Old douer layout: site order + 「荐/设/盘/直/推」name prefixes, kept at
-// the user's request. New sites 蒙太奇/粉猪 slot into the 「直」group after
-// 大师兄; 「采」电影天堂 was removed upstream and is gone.
+// the user's request. 「采」电影天堂 was removed upstream and is gone;
+// 蒙太奇/粉猪 were dropped at the user's request (see DROP_SITE_KEYS).
 const DOUER_LAYOUT = [
     ['nodejs_douban', '「荐」豆瓣'],
     ['nodejs_baseset', '「设」配置'],
@@ -367,8 +372,6 @@ const DOUER_LAYOUT = [
     ['nodejs_juxiafan', '「直」剧下饭'],
     ['nodejs_dbku', '「直」独播库'],
     ['nodejs_dashixiong', '「直」大师兄'],
-    ['nodejs_mengtaiqi', '「直」蒙太奇'],
-    ['nodejs_fenzhu', '「直」粉猪'],
     ['nodejs_hanxiaoquan', '「直」韩小圈'],
     ['nodejs_girigiri', '「直」爱动漫'],
     ['nodejs_ciyuancheng', '「直」次元城'],
@@ -1160,6 +1163,9 @@ async function seedDouerCustomSpiders(baseNodePath) {
         for (const [name, source] of Object.entries(files)) {
             const base = path.basename(name);
             if (!base || !base.endsWith('.js') || typeof source !== 'string') continue;
+            // Dropped at the user's request; skip even if a stale mirror
+            // still serves the old seed archive containing them.
+            if (base === '蒙太奇.js' || base === '粉猪.js') continue;
             const dest = path.join(destDir, base);
             if (!fs.existsSync(dest)) fs.writeFileSync(dest, source, 'utf8');
             count++;
