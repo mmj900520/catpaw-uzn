@@ -975,7 +975,7 @@ body{font-family:-apple-system,system-ui,sans-serif;margin:0;padding:16px;backgr
 .card{background:#fff;border-radius:14px;padding:16px;margin-bottom:14px}
 h2{margin:0 0 4px;font-size:19px} .sub{color:#666;font-size:13px;margin-bottom:8px}
 label{display:block;font-size:13px;color:#555;margin:12px 0 5px}
-input[type=password],textarea{width:100%;box-sizing:border-box;padding:11px;border:1px solid #ddd;border-radius:9px;font-size:15px;background:#fff}
+input[type=password],input[type=text],input[type=url],textarea{width:100%;box-sizing:border-box;padding:11px;border:1px solid #ddd;border-radius:9px;font-size:15px;background:#fff}
 textarea{height:110px;font-size:12px}
 .row{display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid #eee}
 .row:last-child{border-bottom:none}
@@ -997,6 +997,22 @@ button{width:100%;padding:13px;border:none;border-radius:10px;font-size:16px;mar
 <textarea id="backupText" placeholder="导出的备份文本会显示在这里；导入时把备份文本粘贴到这里" style="margin-top:12px"></textarea>
 <button class="primary" id="importBtn">导入备份（覆盖当前登录状态）</button>
 <div id="msg"></div></div>
+<div class="card"><h2>☁️ WebDAV 云备份</h2>
+<div class="sub">把加密备份传到你自己的网盘（坚果云等），换设备一键恢复。上传的始终是加密文件，明文 Cookie 不会离开本机。</div>
+<label>WebDAV 服务器地址（必须 https）</label>
+<input type="url" id="davUrl" placeholder="https://dav.jianguoyun.com/dav/">
+<label>账号</label>
+<input type="text" id="davUser" placeholder="WebDAV 账号（坚果云填邮箱）" autocomplete="off">
+<label>应用密码（不是登录密码，坚果云在「账户信息→安全选项→第三方应用管理」里生成）</label>
+<input type="password" id="davPass" placeholder="已保存则留空不改">
+<label>云端文件路径</label>
+<input type="text" id="davPath" placeholder="/uzn-cookie-backup.json">
+<button class="ghost" id="davSaveBtn">保存 WebDAV 配置</button>
+<button class="ghost" id="davTestBtn">测试连接</button>
+<button class="primary" id="davUploadBtn">上传云备份（用上方备份密码加密）</button>
+<button class="primary" id="davRestoreBtn">从云端恢复（输入上方备份密码）</button>
+<div class="note" style="margin-top:8px">两个密码别搞混：WebDAV 应用密码是登录网盘用的；备份密码是加密备份文件用的，恢复时要输对。</div>
+</div>
 <div class="card note">换订阅、换设备、清缓存后：打开本页，粘贴备份文本、输入密码、点导入，各网盘就不用重新扫码登录了。
 导入前会自动留一份当前状态的回滚副本在本机。TG、人人等靠登录流程维持的会话不在备份范围内。</div>
 <script>
@@ -1049,7 +1065,181 @@ msg('✅ 导入完成：'+j.data.restored.join('、')+'。回 App 刷新源即�
 loadStatus();
 }).catch(function(e){msg('导入失败：'+e)});
 };
+function davBody(extra){
+var b={url:$('davUrl').value.trim(),username:$('davUser').value.trim(),
+password:$('davPass').value,remotePath:$('davPath').value.trim()};
+if(extra)for(var k in extra)b[k]=extra[k];
+return b;
+}
+function davPost(path,body,doing){
+msg(doing);
+return fetch(path,{method:'POST',headers:{'content-type':'application/json'},
+body:JSON.stringify(body)}).then(function(r){return r.json()});
+}
+fetch('/merged/cookie-backup/webdav').then(function(r){return r.json()}).then(function(j){
+if(j.code!==0||!j.data)return;
+$('davUrl').value=j.data.url||'';
+$('davUser').value=j.data.username||'';
+$('davPath').value=j.data.remotePath||'/uzn-cookie-backup.json';
+if(j.data.hasPassword)$('davPass').placeholder='已保存应用密码，留空不改';
+}).catch(function(e){});
+$('davSaveBtn').onclick=function(){
+davPost('/merged/cookie-backup/webdav/save',davBody(),'保存中…').then(function(j){
+msg(j.code===0?'✅ WebDAV 配置已保存':'❌ 保存失败：'+(j.message||''));
+if(j.code===0)$('davPass').value='';
+}).catch(function(e){msg('保存失败：'+e)});
+};
+$('davTestBtn').onclick=function(){
+davPost('/merged/cookie-backup/webdav/test',davBody(),'测试连接中…').then(function(j){
+msg(j.code===0?'✅ 连接成功，账号和应用密码没问题':'❌ 连接失败：'+(j.message||''));
+}).catch(function(e){msg('测试失败：'+e)});
+};
+$('davUploadBtn').onclick=function(){
+var pw=$('password').value;
+if(pw.length<6){msg('先在上方设置备份密码（至少 6 位），云备份用它加密');return}
+davPost('/merged/cookie-backup/webdav/upload',davBody({backupPassword:pw}),'加密并上传中…').then(function(j){
+if(j.code!==0){msg('❌ 上传失败：'+(j.message||''));return}
+msg('✅ 云备份已上传（'+j.data.count+' 个平台），文件：'+j.data.remotePath);
+}).catch(function(e){msg('上传失败：'+e)});
+};
+$('davRestoreBtn').onclick=function(){
+var pw=$('password').value;
+if(pw.length<6){msg('请输入备份时的备份密码');return}
+if(!confirm('从云端恢复会覆盖当前各网盘登录状态，确定吗？'))return;
+davPost('/merged/cookie-backup/webdav/restore',davBody({backupPassword:pw}),'从云端拉取并恢复中…').then(function(j){
+if(j.code!==0){msg('❌ 恢复失败：'+(j.message||''));return}
+msg('✅ 云端恢复完成：'+j.data.restored.join('、')+'。回 App 刷新源即可使用。');
+loadStatus();
+}).catch(function(e){msg('恢复失败：'+e)});
+};
 </script></body></html>`;
+
+async function makeEncryptedCookieBackup(password) {
+    const all = await readAllCookies();
+    const platforms = {};
+    let count = 0;
+    for (const p of COOKIE_PLATFORMS) {
+        if (cookiePlatformHas(p, all[p.id])) { platforms[p.id] = all[p.id]; count++; }
+    }
+    if (!count) throw new Error('当前没有任何已保存的登录状态，先去通用配置扫码登录');
+    const content = encryptCookieBackup(
+        { createdAt: new Date().toISOString(), platforms }, password);
+    return { content, count };
+}
+async function applyCookieBackup(backup) {
+    // Rollback copy of the current state (same on-device trust level
+    // as douer's own db.json, which stores these values in plain).
+    try {
+        const current = await readAllCookies();
+        writeJsonFile('cookie-backup-rollback.json',
+            { createdAt: new Date().toISOString(), platforms: current });
+    } catch (e) { /* rollback is best-effort */ }
+    const restored = [];
+    const failed = [];
+    for (const p of COOKIE_PLATFORMS) {
+        if (!(p.id in backup.platforms)) continue;
+        try {
+            await writeCookiePlatform(p, backup.platforms[p.id]);
+            restored.push(p.name);
+        } catch (e) { failed.push(p.name); }
+    }
+    return { restored, failed };
+}
+
+// ---------- WebDAV cloud backup of the encrypted cookie backup ----------
+// Config (server/account/app-password) lives in the runtime data dir
+// only, never in the repo, and the password is never echoed back or
+// logged. Only the scrypt+AES-256-GCM encrypted backup is uploaded;
+// plaintext cookies never leave the device.
+function webdavConfig() {
+    const c = readJsonFile('webdav-config.json', {});
+    return {
+        url: typeof c.url === 'string' ? c.url : '',
+        username: typeof c.username === 'string' ? c.username : '',
+        password: typeof c.password === 'string' ? c.password : '',
+        remotePath: typeof c.remotePath === 'string' && c.remotePath
+            ? c.remotePath : '/uzn-cookie-backup.json',
+    };
+}
+function mergeWebdavInput(body) {
+    // Page fields win when filled; blank password keeps the saved one.
+    const saved = webdavConfig();
+    const pick = (v, fallback) => (typeof v === 'string' && v.trim() ? v.trim() : fallback);
+    return {
+        url: pick(body && body.url, saved.url),
+        username: pick(body && body.username, saved.username),
+        password: body && typeof body.password === 'string' && body.password
+            ? body.password : saved.password,
+        remotePath: pick(body && body.remotePath, saved.remotePath),
+    };
+}
+function webdavTarget(cfg) {
+    let base;
+    try { base = new URL(cfg.url); }
+    catch (e) { throw new Error('WebDAV 服务器地址格式不对'); }
+    const local = base.hostname === '127.0.0.1' || base.hostname === 'localhost';
+    if (base.protocol !== 'https:' && !(local && base.protocol === 'http:')) {
+        throw new Error('WebDAV 地址必须用 https，http 会明文传账号密码，已拒绝');
+    }
+    if (!cfg.username || !cfg.password) {
+        throw new Error('请先填写 WebDAV 账号和应用密码');
+    }
+    const rel = String(cfg.remotePath || '/uzn-cookie-backup.json')
+        .replace(/^\/+/, '');
+    if (!rel || rel.includes('..')) throw new Error('云端文件路径不对');
+    const basePath = base.pathname.endsWith('/') ? base.pathname : base.pathname + '/';
+    const filePath = basePath + rel.split('/').map(encodeURIComponent).join('/');
+    return { base, filePath, rel };
+}
+function webdavRequest(cfg, method, filePath, bodyBuf) {
+    const { base } = webdavTarget(cfg);
+    const auth = Buffer.from(cfg.username + ':' + cfg.password, 'utf8').toString('base64');
+    const lib = base.protocol === 'https:' ? https : http;
+    return new Promise((resolve, reject) => {
+        const req = lib.request({
+            protocol: base.protocol, hostname: base.hostname,
+            port: base.port || undefined, path: filePath, method,
+            headers: {
+                authorization: 'Basic ' + auth,
+                'user-agent': 'merged-cookie-backup',
+                ...(method === 'PROPFIND' ? { depth: '0' } : {}),
+                ...(bodyBuf ? {
+                    'content-type': 'application/json',
+                    'content-length': bodyBuf.length,
+                } : {}),
+            },
+            timeout: 20000,
+        }, (resp) => {
+            const chunks = [];
+            resp.on('data', (c) => chunks.push(c));
+            resp.on('end', () => resolve({
+                status: resp.statusCode, body: Buffer.concat(chunks),
+            }));
+        });
+        req.on('timeout', () => req.destroy(new Error('timeout')));
+        req.on('error', reject);
+        if (bodyBuf) req.write(bodyBuf);
+        req.end();
+    });
+}
+function webdavError(status, what) {
+    if (status === 401 || status === 403) {
+        return what + '失败：账号或应用密码不对（坚果云要用应用密码，不是登录密码）';
+    }
+    if (status === 404) return what + '失败：云端路径不存在';
+    if (status === 507) return what + '失败：云盘空间不足';
+    return what + '失败：服务器返回 ' + status;
+}
+async function webdavCall(cfg, method, filePath, bodyBuf, what) {
+    let r;
+    try {
+        r = await webdavRequest(cfg, method, filePath, bodyBuf);
+    } catch (e) {
+        if (e && e.message === 'timeout') throw new Error(what + '失败：连接超时，检查网络或服务器地址');
+        throw new Error(what + '失败：连不上服务器（' + (e && e.code ? e.code : '网络错误') + '）');
+    }
+    return r;
+}
 
 async function handleCookieBackup(req, res, pathname) {
     if (pathname === '/merged/cookie-backup' && req.method === 'GET') {
@@ -1078,18 +1268,13 @@ async function handleCookieBackup(req, res, pathname) {
             sendJson(res, 200, { code: 1, message: '密码至少 6 位' });
             return true;
         }
-        const all = await readAllCookies();
-        const platforms = {};
-        let count = 0;
-        for (const p of COOKIE_PLATFORMS) {
-            if (cookiePlatformHas(p, all[p.id])) { platforms[p.id] = all[p.id]; count++; }
-        }
-        if (!count) {
-            sendJson(res, 200, { code: 1, message: '当前没有任何已保存的登录状态，先去通用配置扫码登录' });
+        let made;
+        try { made = await makeEncryptedCookieBackup(password); }
+        catch (e) {
+            sendJson(res, 200, { code: 1, message: e.message });
             return true;
         }
-        const content = encryptCookieBackup(
-            { createdAt: new Date().toISOString(), platforms }, password);
+        const { content, count } = made;
         const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
         sendJson(res, 200, { code: 0, data: {
             filename: 'cookie-backup-' + stamp + '.json', content, count,
@@ -1108,28 +1293,111 @@ async function handleCookieBackup(req, res, pathname) {
             sendJson(res, 200, { code: 1, message: e.message });
             return true;
         }
-        // Rollback copy of the current state (same on-device trust level
-        // as douer's own db.json, which stores these values in plain).
-        try {
-            const current = await readAllCookies();
-            writeJsonFile('cookie-backup-rollback.json',
-                { createdAt: new Date().toISOString(), platforms: current });
-        } catch (e) { /* rollback is best-effort */ }
-        const restored = [];
-        const failed = [];
-        for (const p of COOKIE_PLATFORMS) {
-            if (!(p.id in backup.platforms)) continue;
-            try {
-                await writeCookiePlatform(p, backup.platforms[p.id]);
-                restored.push(p.name);
-            } catch (e) { failed.push(p.name); }
-        }
+        const { restored, failed } = await applyCookieBackup(backup);
         if (!restored.length) {
             sendJson(res, 200, { code: 1, message: '备份里没有可导入的平台' });
             return true;
         }
         sendJson(res, 200, { code: 0, data: { restored, failed } });
         return true;
+    }
+    if (pathname === '/merged/cookie-backup/webdav' && req.method === 'GET') {
+        const cfg = webdavConfig();
+        sendJson(res, 200, { code: 0, data: {
+            url: cfg.url, username: cfg.username,
+            remotePath: cfg.remotePath, hasPassword: !!cfg.password,
+        } });
+        return true;
+    }
+    if (pathname.startsWith('/merged/cookie-backup/webdav/') && req.method === 'POST') {
+        let body = {};
+        try { body = JSON.parse((await readBody(req)).toString('utf8') || '{}'); } catch (e) { /* ignore */ }
+        const cfg = mergeWebdavInput(body);
+        const action = pathname.slice('/merged/cookie-backup/webdav/'.length);
+        try {
+            if (action === 'save') {
+                webdavTarget(cfg); // validate before saving
+                writeJsonFile('webdav-config.json', cfg);
+                sendJson(res, 200, { code: 0, data: { saved: true } });
+                return true;
+            }
+            const { filePath, rel } = webdavTarget(cfg);
+            if (action === 'test') {
+                // Probe the WebDAV root, not the backup file's parent
+                // (which may not exist yet; upload creates it).
+                const dirPath = filePath.slice(0, filePath.length
+                    - rel.split('/').map(encodeURIComponent).join('/').length);
+                const r = await webdavCall(cfg, 'PROPFIND', dirPath, null, '测试连接');
+                if (r.status === 207 || r.status === 200) {
+                    writeJsonFile('webdav-config.json', cfg);
+                    sendJson(res, 200, { code: 0, data: { ok: true } });
+                } else {
+                    sendJson(res, 200, { code: 1, message: webdavError(r.status, '测试连接') });
+                }
+                return true;
+            }
+            if (action === 'upload') {
+                const backupPassword = String(body.backupPassword || '');
+                if (backupPassword.length < 6) {
+                    sendJson(res, 200, { code: 1, message: '备份密码至少 6 位' });
+                    return true;
+                }
+                const made = await makeEncryptedCookieBackup(backupPassword);
+                let r = await webdavCall(cfg, 'PUT', filePath,
+                    Buffer.from(made.content, 'utf8'), '上传云备份');
+                if (r.status === 404 || r.status === 409) {
+                    // Parent directory missing: create each level, retry once.
+                    const parts = rel.split('/').slice(0, -1);
+                    let cur = filePath.slice(0, filePath.length
+                        - rel.split('/').map(encodeURIComponent).join('/').length);
+                    for (const part of parts) {
+                        cur += encodeURIComponent(part) + '/';
+                        await webdavCall(cfg, 'MKCOL', cur, null, '上传云备份');
+                    }
+                    r = await webdavCall(cfg, 'PUT', filePath,
+                        Buffer.from(made.content, 'utf8'), '上传云备份');
+                }
+                if (r.status >= 200 && r.status < 300) {
+                    writeJsonFile('webdav-config.json', cfg);
+                    sendJson(res, 200, { code: 0, data: {
+                        count: made.count, remotePath: '/' + rel,
+                    } });
+                } else {
+                    sendJson(res, 200, { code: 1, message: webdavError(r.status, '上传云备份') });
+                }
+                return true;
+            }
+            if (action === 'restore') {
+                const backupPassword = String(body.backupPassword || '');
+                const r = await webdavCall(cfg, 'GET', filePath, null, '从云端恢复');
+                if (r.status === 404) {
+                    sendJson(res, 200, { code: 1, message: '云端还没有备份文件，先上传一次云备份' });
+                    return true;
+                }
+                if (r.status < 200 || r.status >= 300) {
+                    sendJson(res, 200, { code: 1, message: webdavError(r.status, '从云端恢复') });
+                    return true;
+                }
+                let backup;
+                try {
+                    backup = decryptCookieBackup(r.body.toString('utf8'), backupPassword);
+                } catch (e) {
+                    sendJson(res, 200, { code: 1, message: e.message });
+                    return true;
+                }
+                const { restored, failed } = await applyCookieBackup(backup);
+                if (!restored.length) {
+                    sendJson(res, 200, { code: 1, message: '云端备份里没有可导入的平台' });
+                    return true;
+                }
+                writeJsonFile('webdav-config.json', cfg);
+                sendJson(res, 200, { code: 0, data: { restored, failed } });
+                return true;
+            }
+        } catch (e) {
+            sendJson(res, 200, { code: 1, message: e.message });
+            return true;
+        }
     }
     return false;
 }
