@@ -303,6 +303,12 @@ const DROP_SITE_KEYS = new Set([
     'nodejs_qrcode', 'nodejs_demo', 'nodejs_demo_web', 'nodejs_cookiebutler',
     'nodejs_liveSource', 'aiassistant', 'nodejs_aiassistant',
     'nodejs_mengtaiqi', 'nodejs_fenzhu',
+    // 「设」配置 (baseset) site removed at the user's request
+    // (2026-12-20): the CatPawPlay homepage (小地球) already carries
+    // 通用配置/弹幕服务/AI助手/Cookie备份 buttons, so the 配置 site
+    // and the three merged type:7 「设」webpage sites were duplicates.
+    // The baseset spider itself still runs (homepage 弹幕服务 etc.).
+    'nodejs_baseset',
 ]);
 
 // Douer (woleigedouer/CatPawOpen) new version ships only the 配置 site by
@@ -425,18 +431,8 @@ function mergeConfigJson(douerCfg, xptvCfg, catpawCfg, extraFilter) {
             usedKeys.add(copy.key);
             sites.push(copy);
         }
-        if (section === 'video') {
-            // Settings as type:7 webpage sites: UZ opens the WebView
-            // directly on site tap, no intermediate blank detail page
-            // (暂无可用播放剧集) like baseset cards produce.
-            const webSites = [
-                { key: 'merged_website', name: '「设」通用配置', type: 7, searchable: 0, api: '/spider/mergedwebsite/7', homeUrl: '/web' },
-                { key: 'merged_ai', name: '「设」AI助手', type: 7, searchable: 0, api: '/spider/mergedai/7', homeUrl: '/web' },
-                { key: 'merged_cookie', name: '「设」Cookie备份', type: 7, searchable: 0, api: '/spider/mergedcookie/7', homeUrl: '/web' },
-            ].filter((w) => !(extraFilter && extraFilter.has(w.key)) && !usedKeys.has(w.key));
-            const at = sites.findIndex((x) => x.key === 'nodejs_baseset');
-            sites.splice(at >= 0 ? at + 1 : 0, 0, ...webSites);
-        }
+        // No merged 「设」webpage sites: settings live on the CatPawPlay
+        // homepage (小地球) buttons only (user request 2026-12-20).
         out[section] = Object.assign({}, douerCfg[section] || {}, { sites });
     }
     if (!out.color || (Array.isArray(out.color) && out.color.length === 0)) {
@@ -846,6 +842,9 @@ const HOMEPAGE_COOKIE_BUTTON = '<button class="btn" style="background:#2563eb" '
 const HOMEPAGE_CONFIG_BUTTON = '<button class="btn" '
     + 'onclick="location.href=\'/website\'">⚙️ 通用配置</button>';
 function injectHomepageButtons(body) {
+    // Apple Music already exists as a webpage site in the site list;
+    // drop its homepage button too (user request 2026-12-20).
+    body = body.replace(/<button[^>]*>\s*Apple Music\s*<\/button>/g, '');
     const missing = [];
     if (!body.includes('/merged/ai-settings')) missing.push(HOMEPAGE_AI_BUTTON);
     if (!body.includes('/merged/cookie-backup')) missing.push(HOMEPAGE_COOKIE_BUTTON);
