@@ -881,16 +881,25 @@ async function handleHomepage(req, res) {
 // ---------- 配置站 (baseset) cards ----------
 // UZ shows the 配置 site as webpage cards (通用配置/弹幕服务/Apple Music)
 // from baseset /category; the /homepage button injection never shows
-// there, so AI助手/Cookie备份 must be cards in this list too. Detail
-// taps open a webview via messageToDart and douer returns an empty
-// list, which UZ pops straight back (Apple Music "回退"); return a
-// non-empty detail with a 网页 play episode as fallback instead.
+// there, so AI助手/Cookie备份 must be cards in this list too.
+// Douer original detail form (rTi in the vendor bundle): open the page
+// via messageToDart openInternalWebview, then return
+// {list:[{vod_name:'',vod_content:''}]} — a single blank item, no
+// vod_play_from/url. UZ presents the webview over the detail page and
+// closing it returns to the card list. Deviations broke on device:
+// an empty list shows 加载失败/未找到视频详情数据, and a detail with a
+// 网页 play episode leaves UZ sitting on the 立即播放/选集 detail page.
+// Douer original home form: class type_name is `${lanBase}/website`,
+// which UZ renders as a category tab showing the LAN address
+// (192.168.x.x); rewrite it to plain 配置 below.
 const BASESET_EXTRA_CARDS = [
     { vod_id: 'mergedAiSettings', vod_name: '🧹 AI助手', path: '/merged/ai-settings' },
     { vod_id: 'mergedCookieBackup', vod_name: '🔐 Cookie备份', path: '/merged/cookie-backup' },
 ];
 function basesetCardUrl(req, id) {
-    const base = hostBase(req);
+    // Loopback base: the webview runs on-device, and no LAN address
+    // (192.168.x.x) should surface in the UI or page URLs.
+    const base = 'http://127.0.0.1:' + outerAddress().port;
     if (id === 'openInternalWebsite') return { name: '通用配置', url: base + '/website' };
     const extra = BASESET_EXTRA_CARDS.find((c) => c.vod_id === id);
     if (extra) return { name: extra.vod_name, url: base + extra.path };
@@ -908,6 +917,28 @@ function basesetCardUrl(req, id) {
 async function handleBaseset(req, res, pathname) {
     const action = pathname.split('/').pop();
     const bodyBuf = await readBody(req);
+    if (action === 'home') {
+        try {
+            const captured = await captureReq(subs.douer.handle, 'POST', req.url,
+                { 'content-type': req.headers['content-type'] || 'application/json' }, bodyBuf, 20000);
+            const j = JSON.parse(captured.body);
+            if (Array.isArray(j.class)) {
+                for (const c of j.class) {
+                    // Douer puts `${lanBase}/website` in type_name; UZ
+                    // shows it as the category tab (the 192.168.x.x the
+                    // user asked to remove).
+                    if (c && /^(https?:\/\/|\d+\.\d+\.\d+\.\d+)/.test(String(c.type_name || ''))) {
+                        c.type_name = '配置';
+                    }
+                }
+            }
+            sendJson(res, 200, j);
+        } catch (e) {
+            console.error('[merged] baseset home failed:', e && e.message);
+            sendJson(res, 200, { class: [{ type_id: 'setting', type_name: '配置' }] });
+        }
+        return;
+    }
     if (action === 'category') {
         try {
             const captured = await captureReq(subs.douer.handle, 'POST', req.url,
@@ -944,13 +975,9 @@ async function handleBaseset(req, res, pathname) {
             res.end(captured.bodyBuf);
             return;
         }
-        // Direct-open form: present the webview, then return an empty
-        // detail list so UZ pops the detail page and closing the webview
-        // lands back on the card list. A non-empty detail (previous
-        // build) left UZ sitting on a 立即播放/选集 detail page after
-        // returning from the webview. The short delay lets the webview
-        // presentation finish before UZ processes the empty detail, so
-        // the pop does not dismiss the webview (Apple Music 回退).
+        // Douer original form: present the webview, then return a
+        // single blank detail item (no play episodes). Empty list ->
+        // UZ 加载失败 page; play episode -> UZ stays on the detail page.
         let opened = false;
         try {
             if (typeof globalThis.messageToDart === 'function') {
@@ -959,8 +986,7 @@ async function handleBaseset(req, res, pathname) {
             }
         } catch (e) { console.error('[merged] openInternalWebview failed:', e && e.message); }
         if (opened) {
-            await new Promise((r) => setTimeout(r, 600));
-            sendJson(res, 200, { list: [] });
+            sendJson(res, 200, { list: [{ vod_name: '', vod_content: '' }] });
         } else {
             // No webview channel (non-UZ client): keep a playable
             // fallback episode so the page is still reachable.
@@ -1716,7 +1742,7 @@ function dispatchReady(req, res) {
             subs.douer.handle(req, res);
             return;
         }
-        if (/^\/spider\/baseset\/\d+\/(category|detail|play)$/.test(pathname)
+        if (/^\/spider\/baseset\/\d+\/(home|category|detail|play)$/.test(pathname)
             && req.method === 'POST') {
             handleBaseset(req, res, pathname);
             return;
