@@ -818,17 +818,44 @@ async function handleSpiderClean(req, res, owner, action) {
     res.end(outBuf);
 }
 
-// CatPawPlay 首页 (/homepage): douer's page has three buttons that POST
-// /homepage/open. Add a fourth 🧹 AI助手 button after Apple Music that
-// navigates the same webview to the merge layer's /merged/ai-settings
-// (same origin 127.0.0.1:<real port>, relative path). Extremely
-// conservative: only GET /homepage with a 200 text/html response and the
-// exact Apple Music anchor present is modified; anything else (including
-// POST /homepage/open and all of /website) is forwarded untouched.
+// CatPawPlay 首页 (/homepage): douer's page has buttons that POST
+// /homepage/open. Add 🧹 AI助手 + 🔐 Cookie备份 buttons navigating the
+// same webview to the merge layer's pages (same origin, relative path).
+// Anchor priority: after Apple Music button (original layout) -> after
+// the last </button> on the page -> before </body> -> appended. The
+// Apple Music button comes from a seeded webpage the user can delete in
+// 通用配置; anchoring only on it made both settings buttons vanish.
+// Only GET /homepage 200 text/html is modified; POST /homepage/open and
+// all of /website are forwarded untouched.
 const HOMEPAGE_AI_BUTTON = '<button class="btn" style="background:#16a34a" '
     + 'onclick="location.href=\'/merged/ai-settings\'">🧹 AI助手</button>';
 const HOMEPAGE_COOKIE_BUTTON = '<button class="btn" style="background:#2563eb" '
     + 'onclick="location.href=\'/merged/cookie-backup\'">🔐 Cookie备份</button>';
+const HOMEPAGE_CONFIG_BUTTON = '<button class="btn" '
+    + 'onclick="location.href=\'/website\'">⚙️ 通用配置</button>';
+function injectHomepageButtons(body) {
+    const missing = [];
+    if (!body.includes('/merged/ai-settings')) missing.push(HOMEPAGE_AI_BUTTON);
+    if (!body.includes('/merged/cookie-backup')) missing.push(HOMEPAGE_COOKIE_BUTTON);
+    if (!missing.length) return body;
+    const anchor = '>Apple Music</button>';
+    let at = body.indexOf(anchor);
+    if (at >= 0) at += anchor.length;
+    if (at < 0) {
+        const lastBtn = body.lastIndexOf('</button>');
+        if (lastBtn >= 0) at = lastBtn + '</button>'.length;
+    }
+    if (at >= 0) {
+        return body.slice(0, at) + '\n  ' + missing.join('\n  ') + body.slice(at);
+    }
+    // No buttons at all (seed missing): standalone row incl. 通用配置 so
+    // every settings entry stays reachable.
+    const row = '<div style="display:flex;flex-wrap:wrap;gap:8px;padding:12px">'
+        + HOMEPAGE_CONFIG_BUTTON + missing.join('') + '</div>';
+    const bodyEnd = body.lastIndexOf('</body>');
+    if (bodyEnd >= 0) return body.slice(0, bodyEnd) + row + body.slice(bodyEnd);
+    return body + row;
+}
 async function handleHomepage(req, res) {
     let captured;
     try {
@@ -843,17 +870,8 @@ async function handleHomepage(req, res) {
     delete headers['connection'];
     let outBuf = captured.bodyBuf;
     const ctype = String(headers['content-type'] || '').toLowerCase();
-    if (captured.statusCode === 200 && ctype.includes('text/html')
-        && !captured.body.includes('/merged/ai-settings')) {
-        const anchor = '>Apple Music</button>';
-        const i = captured.body.indexOf(anchor);
-        if (i >= 0) {
-            const at = i + anchor.length;
-            const html = captured.body.slice(0, at) + '\n  ' + HOMEPAGE_AI_BUTTON
-                + '\n  ' + HOMEPAGE_COOKIE_BUTTON
-                + captured.body.slice(at);
-            outBuf = Buffer.from(html, 'utf8');
-        }
+    if (captured.statusCode === 200 && ctype.includes('text/html')) {
+        outBuf = Buffer.from(injectHomepageButtons(captured.body), 'utf8');
     }
     headers['content-length'] = String(outBuf.length);
     res.writeHead(captured.statusCode, headers);
