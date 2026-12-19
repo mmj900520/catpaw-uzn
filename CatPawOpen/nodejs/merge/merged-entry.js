@@ -425,6 +425,18 @@ function mergeConfigJson(douerCfg, xptvCfg, catpawCfg, extraFilter) {
             usedKeys.add(copy.key);
             sites.push(copy);
         }
+        if (section === 'video') {
+            // Settings as type:7 webpage sites: UZ opens the WebView
+            // directly on site tap, no intermediate blank detail page
+            // (暂无可用播放剧集) like baseset cards produce.
+            const webSites = [
+                { key: 'merged_website', name: '「设」通用配置', type: 7, searchable: 0, api: '/spider/mergedwebsite/7', homeUrl: '/web' },
+                { key: 'merged_ai', name: '「设」AI助手', type: 7, searchable: 0, api: '/spider/mergedai/7', homeUrl: '/web' },
+                { key: 'merged_cookie', name: '「设」Cookie备份', type: 7, searchable: 0, api: '/spider/mergedcookie/7', homeUrl: '/web' },
+            ].filter((w) => !(extraFilter && extraFilter.has(w.key)) && !usedKeys.has(w.key));
+            const at = sites.findIndex((x) => x.key === 'nodejs_baseset');
+            sites.splice(at >= 0 ? at + 1 : 0, 0, ...webSites);
+        }
         out[section] = Object.assign({}, douerCfg[section] || {}, { sites });
     }
     if (!out.color || (Array.isArray(out.color) && out.color.length === 0)) {
@@ -945,14 +957,12 @@ async function handleBaseset(req, res, pathname) {
                 { 'content-type': req.headers['content-type'] || 'application/json' }, bodyBuf, 20000);
             const j = JSON.parse(captured.body);
             if (Array.isArray(j.list)) {
-                const base = hostBase(req);
-                for (const card of BASESET_EXTRA_CARDS) {
-                    if (!j.list.some((i) => i && i.vod_id === card.vod_id)) {
-                        const pic = base + '/spider/baseset/3/proxy/'
-                            + Buffer.from(base + card.path, 'utf8').toString('base64');
-                        j.list.push({ vod_id: card.vod_id, vod_name: card.vod_name, vod_pic: pic });
-                    }
-                }
+                // 通用配置/AI助手/Cookie备份/Apple Music are type:7
+                // webpage sites now (direct WebView, no blank detail
+                // page); drop their cards here, keep 弹幕服务 etc.
+                j.list = j.list.filter((i) => i && i.vod_id !== 'openInternalWebsite'
+                    && !String(i.vod_id).startsWith('webpage:')
+                    && !BASESET_EXTRA_CARDS.some((c) => c.vod_id === i.vod_id));
                 j.total = j.list.length;
                 j.limit = j.list.length;
                 j.pagecount = 1;
@@ -1011,9 +1021,9 @@ async function handleBaseset(req, res, pathname) {
 
 // /website 通用配置 white screen in UZ WebView: ensure HTML content-type
 // and root-relative asset paths resolve under /website/.
-async function handleWebsiteRoot(req, res) {
+async function handleWebsiteRoot(req, res, urlOverride) {
     try {
-        const captured = await captureReq(subs.douer.handle, 'GET', req.url, req.headers, null, 20000);
+        const captured = await captureReq(subs.douer.handle, 'GET', urlOverride || req.url, req.headers, null, 20000);
         const headers = Object.assign({}, captured.headers);
         delete headers['content-length'];
         delete headers['transfer-encoding'];
@@ -1764,6 +1774,9 @@ function dispatchReady(req, res) {
             subs.douer.handle(req, res);
             return;
         }
+        if (pathname === '/spider/mergedwebsite/7/web') { handleWebsiteRoot(req, res, '/website'); return; }
+        if (pathname === '/spider/mergedai/7/web') { handleAiSettings(req, res, '/merged/ai-settings'); return; }
+        if (pathname === '/spider/mergedcookie/7/web') { handleCookieBackup(req, res, '/merged/cookie-backup'); return; }
         const m = pathname.match(/^\/spider\/([^/]+)/);
         if (m) {
             let seg = m[1];
