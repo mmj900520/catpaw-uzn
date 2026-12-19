@@ -962,6 +962,10 @@ async function handleBaseset(req, res, pathname) {
                 // page); drop their cards here, keep 弹幕服务 etc.
                 j.list = j.list.filter((i) => i && i.vod_id !== 'openInternalWebsite'
                     && !String(i.vod_id).startsWith('webpage:')
+                    // Apple Music already exists as a webpage site in
+                    // the site list; drop its 配置站 card whatever id
+                    // form douer gives it (user request 2026-12-20).
+                    && !/apple\s*music/i.test(String(i.vod_name || ''))
                     && !BASESET_EXTRA_CARDS.some((c) => c.vod_id === i.vod_id));
                 j.total = j.list.length;
                 j.limit = j.list.length;
