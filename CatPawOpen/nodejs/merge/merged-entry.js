@@ -944,18 +944,34 @@ async function handleBaseset(req, res, pathname) {
             res.end(captured.bodyBuf);
             return;
         }
+        // Direct-open form: present the webview, then return an empty
+        // detail list so UZ pops the detail page and closing the webview
+        // lands back on the card list. A non-empty detail (previous
+        // build) left UZ sitting on a 立即播放/选集 detail page after
+        // returning from the webview. The short delay lets the webview
+        // presentation finish before UZ processes the empty detail, so
+        // the pop does not dismiss the webview (Apple Music 回退).
+        let opened = false;
         try {
             if (typeof globalThis.messageToDart === 'function') {
                 await globalThis.messageToDart({ action: 'openInternalWebview', opt: { url: target.url } });
+                opened = true;
             }
         } catch (e) { console.error('[merged] openInternalWebview failed:', e && e.message); }
-        sendJson(res, 200, {
-            list: [{
-                vod_id: id, vod_name: target.name, vod_pic: '',
-                vod_content: '已打开网页，如未弹出，点下方「打开」',
-                vod_play_from: '网页', vod_play_url: '打开$' + target.url,
-            }],
-        });
+        if (opened) {
+            await new Promise((r) => setTimeout(r, 600));
+            sendJson(res, 200, { list: [] });
+        } else {
+            // No webview channel (non-UZ client): keep a playable
+            // fallback episode so the page is still reachable.
+            sendJson(res, 200, {
+                list: [{
+                    vod_id: id, vod_name: target.name, vod_pic: '',
+                    vod_content: '已打开网页，如未弹出，点下方「打开」',
+                    vod_play_from: '网页', vod_play_url: '打开$' + target.url,
+                }],
+            });
+        }
         return;
     }
     if (action === 'play') {
