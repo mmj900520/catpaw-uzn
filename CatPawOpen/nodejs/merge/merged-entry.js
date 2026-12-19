@@ -878,6 +878,121 @@ async function handleHomepage(req, res) {
     res.end(outBuf);
 }
 
+// ---------- 配置站 (baseset) cards ----------
+// UZ shows the 配置 site as webpage cards (通用配置/弹幕服务/Apple Music)
+// from baseset /category; the /homepage button injection never shows
+// there, so AI助手/Cookie备份 must be cards in this list too. Detail
+// taps open a webview via messageToDart and douer returns an empty
+// list, which UZ pops straight back (Apple Music "回退"); return a
+// non-empty detail with a 网页 play episode as fallback instead.
+const BASESET_EXTRA_CARDS = [
+    { vod_id: 'mergedAiSettings', vod_name: '🧹 AI助手', path: '/merged/ai-settings' },
+    { vod_id: 'mergedCookieBackup', vod_name: '🔐 Cookie备份', path: '/merged/cookie-backup' },
+];
+function basesetCardUrl(req, id) {
+    const base = hostBase(req);
+    if (id === 'openInternalWebsite') return { name: '通用配置', url: base + '/website' };
+    const extra = BASESET_EXTRA_CARDS.find((c) => c.vod_id === id);
+    if (extra) return { name: extra.vod_name, url: base + extra.path };
+    if (id.startsWith('webpage:file:')) {
+        return { name: '网页', url: base + '/spider/webpage/7/' + id.slice('webpage:file:'.length) + '/web' };
+    }
+    if (id.startsWith('webpage:')) {
+        try {
+            const url = Buffer.from(id.slice('webpage:'.length), 'base64url').toString('utf8');
+            if (/^https?:\/\//.test(url)) return { name: 'Apple Music', url };
+        } catch (e) { /* fall through */ }
+    }
+    return null;
+}
+async function handleBaseset(req, res, pathname) {
+    const action = pathname.split('/').pop();
+    const bodyBuf = await readBody(req);
+    if (action === 'category') {
+        try {
+            const captured = await captureReq(subs.douer.handle, 'POST', req.url,
+                { 'content-type': req.headers['content-type'] || 'application/json' }, bodyBuf, 20000);
+            const j = JSON.parse(captured.body);
+            if (Array.isArray(j.list)) {
+                const base = hostBase(req);
+                for (const card of BASESET_EXTRA_CARDS) {
+                    if (!j.list.some((i) => i && i.vod_id === card.vod_id)) {
+                        const pic = base + '/spider/baseset/3/proxy/'
+                            + Buffer.from(base + card.path, 'utf8').toString('base64');
+                        j.list.push({ vod_id: card.vod_id, vod_name: card.vod_name, vod_pic: pic });
+                    }
+                }
+                j.total = j.list.length;
+                j.limit = j.list.length;
+                j.pagecount = 1;
+            }
+            sendJson(res, 200, j);
+        } catch (e) {
+            console.error('[merged] baseset category failed:', e && e.message);
+            sendJson(res, 200, { page: 1, pagecount: 1, limit: 0, total: 0, list: [] });
+        }
+        return;
+    }
+    if (action === 'detail') {
+        let id = '';
+        try { id = String(JSON.parse(bodyBuf.toString('utf8') || '{}').id || ''); } catch (e) { /* ignore */ }
+        const target = basesetCardUrl(req, id);
+        if (!target) { // 弹幕服务 etc.: douer's own handling
+            const captured = await captureReq(subs.douer.handle, 'POST', req.url,
+                { 'content-type': req.headers['content-type'] || 'application/json' }, bodyBuf, 20000);
+            res.writeHead(captured.statusCode, { 'content-type': 'application/json; charset=utf-8' });
+            res.end(captured.bodyBuf);
+            return;
+        }
+        try {
+            if (typeof globalThis.messageToDart === 'function') {
+                await globalThis.messageToDart({ action: 'openInternalWebview', opt: { url: target.url } });
+            }
+        } catch (e) { console.error('[merged] openInternalWebview failed:', e && e.message); }
+        sendJson(res, 200, {
+            list: [{
+                vod_id: id, vod_name: target.name, vod_pic: '',
+                vod_content: '已打开网页，如未弹出，点下方「打开」',
+                vod_play_from: '网页', vod_play_url: '打开$' + target.url,
+            }],
+        });
+        return;
+    }
+    if (action === 'play') {
+        let id = '';
+        try { id = String(JSON.parse(bodyBuf.toString('utf8') || '{}').id || ''); } catch (e) { /* ignore */ }
+        sendJson(res, 200, { parse: 1, url: id });
+        return;
+    }
+    subs.douer.handle(req, res);
+}
+
+// /website 通用配置 white screen in UZ WebView: ensure HTML content-type
+// and root-relative asset paths resolve under /website/.
+async function handleWebsiteRoot(req, res) {
+    try {
+        const captured = await captureReq(subs.douer.handle, 'GET', req.url, req.headers, null, 20000);
+        const headers = Object.assign({}, captured.headers);
+        delete headers['content-length'];
+        delete headers['transfer-encoding'];
+        delete headers['connection'];
+        let body = captured.body;
+        if (/^\s*(<!DOCTYPE|<html)/i.test(body)) {
+            if (!String(headers['content-type'] || '').toLowerCase().includes('text/html')) {
+                headers['content-type'] = 'text/html; charset=utf-8';
+            }
+            body = body.replace(/((?:src|href)=["'])\/(assets|static|js|css)\//g, '$1/website/$2/');
+        }
+        const outBuf = Buffer.from(body, 'utf8');
+        headers['content-length'] = String(outBuf.length);
+        headers['cache-control'] = 'no-store';
+        res.writeHead(captured.statusCode, headers);
+        res.end(outBuf);
+    } catch (e) {
+        subs.douer.handle(req, res);
+    }
+}
+
 // ---------- Cookie 备份/导入 (merge-layer equivalent of cross-subscription
 // cookie sharing; does not touch the client's VIP feature) ----------
 // Douer stores pan cookies/tokens in its in-memory JsonDB
@@ -1576,10 +1691,18 @@ function dispatchReady(req, res) {
             subs.catpaw.handle(req, res);
             return;
         }
+        if ((pathname === '/website' || pathname === '/website/') && req.method === 'GET') {
+            handleWebsiteRoot(req, res);
+            return;
+        }
         if (pathname === '/website' || pathname === '/website/'
             || pathname.startsWith('/website/')) {
-            // douer 通用配置 page, served untouched (no injection)
             subs.douer.handle(req, res);
+            return;
+        }
+        if (/^\/spider\/baseset\/\d+\/(category|detail|play)$/.test(pathname)
+            && req.method === 'POST') {
+            handleBaseset(req, res, pathname);
             return;
         }
         if (pathname === '/t4' || pathname === '/uz' || pathname === '/index.js.md5') {
