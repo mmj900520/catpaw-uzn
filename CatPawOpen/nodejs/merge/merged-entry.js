@@ -427,6 +427,17 @@ function mergeConfigJson(douerCfg, xptvCfg, catpawCfg, extraFilter) {
             const copy = Object.assign({}, site);
             if (usedKeys.has(copy.key)) copy.key = copy.key + '_extra';
             usedKeys.add(copy.key);
+            if (copy.key === 'nodejs_baseset') {
+                // 「设」配置 as a type:7 webpage site opening the
+                // CatPawPlay homepage (四按钮) directly, like the
+                // 小地球 entry (user request 2026-12-20) — no QR
+                // card list / blank detail page. Same key/name/order;
+                // the baseset spider stays reachable for 通用配置
+                // internals. homeUrl is loopback with the live port,
+                // same form as homePageUrl in /config.
+                copy.type = 7;
+                copy.homeUrl = 'http://127.0.0.1:' + outerAddress().port + '/homepage';
+            }
             sites.push(copy);
         }
         // No merged 「设」webpage sites: settings live on the CatPawPlay
