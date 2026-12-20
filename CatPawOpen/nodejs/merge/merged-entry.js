@@ -303,12 +303,10 @@ const DROP_SITE_KEYS = new Set([
     'nodejs_qrcode', 'nodejs_demo', 'nodejs_demo_web', 'nodejs_cookiebutler',
     'nodejs_liveSource', 'aiassistant', 'nodejs_aiassistant',
     'nodejs_mengtaiqi', 'nodejs_fenzhu',
-    // 「设」配置 (baseset) site removed at the user's request
-    // (2026-12-20): the CatPawPlay homepage (小地球) already carries
-    // 通用配置/弹幕服务/AI助手/Cookie备份 buttons, so the 配置 site
-    // and the three merged type:7 「设」webpage sites were duplicates.
-    // The baseset spider itself still runs (homepage 弹幕服务 etc.).
-    'nodejs_baseset',
+    // 「设」配置 (baseset) site restored at the user's request
+    // (2026-12-20, option A card list): 通用配置/弹幕服务/AI助手/
+    // Cookie备份 cards, alongside the CatPawPlay homepage (小地球)
+    // buttons. The three merged type:7 「设」webpage sites stay gone.
 ]);
 
 // Douer (woleigedouer/CatPawOpen) new version ships only the 配置 site by
@@ -956,16 +954,18 @@ async function handleBaseset(req, res, pathname) {
                 { 'content-type': req.headers['content-type'] || 'application/json' }, bodyBuf, 20000);
             const j = JSON.parse(captured.body);
             if (Array.isArray(j.list)) {
-                // 通用配置/AI助手/Cookie备份/Apple Music are type:7
-                // webpage sites now (direct WebView, no blank detail
-                // page); drop their cards here, keep 弹幕服务 etc.
-                j.list = j.list.filter((i) => i && i.vod_id !== 'openInternalWebsite'
+                // Card list (user option A, 2026-12-20): 通用配置/
+                // 弹幕服务 from douer, then AI助手/Cookie备份 appended.
+                // Apple Music already exists as a webpage site in the
+                // site list; drop its 配置站 card whatever id form
+                // douer gives it (user request 2026-12-20).
+                j.list = j.list.filter((i) => i
                     && !String(i.vod_id).startsWith('webpage:')
-                    // Apple Music already exists as a webpage site in
-                    // the site list; drop its 配置站 card whatever id
-                    // form douer gives it (user request 2026-12-20).
                     && !/apple\s*music/i.test(String(i.vod_name || ''))
                     && !BASESET_EXTRA_CARDS.some((c) => c.vod_id === i.vod_id));
+                for (const c of BASESET_EXTRA_CARDS) {
+                    j.list.push({ vod_id: c.vod_id, vod_name: c.vod_name, vod_pic: '', vod_remarks: '' });
+                }
                 j.total = j.list.length;
                 j.limit = j.list.length;
                 j.pagecount = 1;
