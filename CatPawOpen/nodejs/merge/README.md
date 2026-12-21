@@ -15,7 +15,7 @@ in mergeConfigJson because douer's 通用配置 already covers QR cookie login).
   douer's 60 source-repository sites (see below).
 - `vendor/xptv-index.js`, `vendor/xptv-config.js` — fangkuia/XPTV dist.
 - `vendor/catpaw-index.js`, `vendor/catpaw-config.js` — catpaw-uzn dist
-  bundle (ONE spider; demo/demo_web/Cookie管家 sites dropped) and its config.
+  bundle (ONE + 「盘」免扫4K spiders; demo/demo_web/Cookie管家 sites dropped) and its config.
 - `merged-entry.js` — runtime template: starts all three sub-bundles with
   a fake `catServerFactory` (captures each fastify handler, binds no port),
   learns which sub-bundle owns each `/spider/<seg>/` prefix from their
