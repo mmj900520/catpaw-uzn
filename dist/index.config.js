@@ -278,6 +278,11 @@ exports.default = {
       }
     }
   ],
+  "miansao4k": {
+    "uc_cookie": "",
+    "quark_cookie": "",
+    "accel": 1
+  },
   "demo": {
     "url": "https://cj.ffzyapi.com/api.php/provide/vod/from/ffm3u8",
     "categories": [
